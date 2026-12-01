@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LINE Watch</title>
+  <?!= include_('Styles') ?>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">LINE <span>Watch</span></div>
+      <nav class="nav" id="nav"></nav>
+      <div class="userbox"><b id="userEmail">Signed in</b><span id="userRole"></span></div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <h1 id="title">LINE Watch</h1>
+        <div class="status" id="status"></div>
+        <button class="btn" id="updateBtn" disabled title="The Update button arrives in phase 2: it will collect and analyse new articles.">Update</button>
+      </header>
+      <main class="content" id="view"><div class="empty">Loading…</div></main>
+    </div>
+  </div>
+  <script>window.BOOT = <?!= boot ?>;</script>
+  <?!= include_('App') ?>
+</body>
+</html>

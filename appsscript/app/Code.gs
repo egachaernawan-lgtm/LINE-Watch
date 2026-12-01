@@ -1,0 +1,68 @@
+/**
+ * LINE Watch web app (phase 1: read-only dashboard, feed and topic library).
+ * Entry points: doGet (the page) and the api_* functions the page calls through google.script.run.
+ * Every api_* function starts with requireUser_(): the page is open to the company domain, the data is not.
+ */
+
+var APP_VERSION = 'phase 1';
+
+function doGet() {
+  var user = currentUser_();
+  if (!user.allowed) return noAccessPage_(user.email);
+  var t = HtmlService.createTemplateFromFile('Index');
+  t.boot = JSON.stringify({ email: user.email, isAdmin: user.isAdmin, version: APP_VERSION }).replace(/</g, '\\u003c');
+  return t.evaluate()
+    .setTitle('LINE Watch')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/** Used by Index.html: <?!= include_('Styles') ?> */
+function include_(name) {
+  return HtmlService.createHtmlOutputFromFile(name).getContent();
+}
+
+function noAccessPage_(email) {
+  var who = email ? escapeHtml_(email) : 'this account';
+  return HtmlService.createHtmlOutput(
+    '<body style="font-family:sans-serif;max-width:480px;margin:15vh auto;padding:0 16px;color:#111">' +
+    '<h2>No access to LINE Watch</h2><p>' + who + ' is not on the allow-list. Ask an admin to add your email.</p></body>')
+    .setTitle('LINE Watch');
+}
+
+function escapeHtml_(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ---------------------------------------------------------------- API for the page
+
+function api_bootstrap() {
+  var user = requireUser_();
+  var data = loadData_();
+  return {
+    user: { email: user.email, isAdmin: user.isAdmin },
+    version: APP_VERSION,
+    media: mediaNames_(data.prepared),
+    meta: {
+      data_until: data.prepared.list.length ? new Date(data.prepared.anchor).toISOString() : null,
+      article_count: data.prepared.list.length,
+      last_update_at: data.settings.last_update_at || null,
+    },
+  };
+}
+
+function api_overview(period) {
+  requireUser_();
+  return overview_(loadData_().prepared, period || '7');
+}
+
+function api_articles(params) {
+  requireUser_();
+  return queryArticles_(loadData_().prepared, params || {});
+}
+
+function api_library() {
+  requireUser_();
+  var data = loadData_();
+  return libraryView_(data.topics, data.keywords, data.prepared, data.settings.prominent_media);
+}

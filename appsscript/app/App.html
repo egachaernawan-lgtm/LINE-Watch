@@ -1,0 +1,261 @@
+<script>
+(function () {
+  'use strict';
+
+  var BOOT = window.BOOT;
+  var CATEGORY = { LINE: 'LINE', COMPETITOR: 'Competitor', INDUSTRY: 'Industry', GOVERNMENT: 'Government' };
+  var ACTION = { MONITOR: 'Monitor', SHARE_INTERNALLY: 'Share internally', PREPARE_RESPONSE: 'Prepare response', NO_ACTION_REQUIRED: 'No action required' };
+  var PERIODS = [['1', '24 hours'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All time']];
+  var NAV = [
+    ['#/home', 'Home'], ['#/feed', 'Latest feed'], ['#/coverage/LINE', 'LINE coverage'], ['#/coverage/COMPETITOR', 'Competitors'],
+    ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/library', 'Topic library'], ['#/reports', 'Reports (phase 3)', true],
+  ];
+  var boot = null; // result of api_bootstrap
+  var token = 0; // drops answers that arrive after the user already moved on
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ------------------------------------------------------------ helpers
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(u || '') ? u : '#'; }
+  function titleCase(s) { s = String(s || '').toLowerCase().replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function fmtDate(iso) {
+    var d = new Date(iso);
+    if (!iso || isNaN(d)) return '';
+    return d.toLocaleString('en-GB', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' WIB';
+  }
+  function fmtDay(iso) {
+    var d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function rpc(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(new Error((e && e.message) || String(e))); });
+      run[fn].apply(run, args);
+    });
+  }
+
+  function parseHash() {
+    var raw = (location.hash || '#/home').slice(1);
+    var parts = raw.split('?');
+    var query = {};
+    (parts[1] || '').split('&').forEach(function (kv) {
+      if (!kv) return;
+      var i = kv.indexOf('=');
+      query[decodeURIComponent(kv.slice(0, i < 0 ? kv.length : i))] = i < 0 ? '' : decodeURIComponent(kv.slice(i + 1));
+    });
+    return { path: parts[0].split('/').filter(Boolean), query: query };
+  }
+  function buildHash(path, query) {
+    var qs = Object.keys(query).filter(function (k) { return query[k] !== '' && query[k] != null; })
+      .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(query[k]); }).join('&');
+    return '#/' + path.join('/') + (qs ? '?' + qs : '');
+  }
+  function updateQuery(updates, keepPage) {
+    var h = parseHash();
+    Object.keys(updates).forEach(function (k) { h.query[k] = updates[k]; });
+    if (!keepPage) delete h.query.page;
+    location.replace(buildHash(h.path, h.query));
+  }
+
+  // ------------------------------------------------------------ small components
+
+  function tag(text, tone, dot) { return '<span class="tag ' + (tone || '') + '">' + (dot ? '<i class="dot"></i>' : '') + esc(text) + '</span>'; }
+  function sentimentTag(s) {
+    if (!s) return tag('Analysing', 'outline');
+    return tag(titleCase(s), s === 'POSITIVE' ? 'pos' : s === 'NEGATIVE' ? 'neg' : '', true);
+  }
+
+  function rankList(items, hrefFor, suffix) {
+    if (!items.length) return '<div class="small">No data yet.</div>';
+    var max = Math.max.apply(null, items.map(function (i) { return i.count; }).concat([1]));
+    var total = items.reduce(function (s, i) { return s + i.count; }, 0) || 1;
+    return '<ul class="rank">' + items.map(function (it) {
+      var inner = '<div class="line1"><b>' + esc(it.label) + '</b><span class="tabular muted">' + it.count +
+        (suffix === '%' ? ' · ' + Math.round(100 * it.count / total) + '%' : '') + '</span></div>' +
+        '<div class="bar"><i style="width:' + (100 * it.count / max) + '%"></i></div>';
+      return '<li>' + (hrefFor ? '<a href="' + esc(hrefFor(it.label)) + '" style="color:inherit">' + inner + '</a>' : inner) + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function periodSelect(value, onchangeId) {
+    return '<select id="' + onchangeId + '" aria-label="Period">' + PERIODS.map(function (p) {
+      return '<option value="' + p[0] + '"' + (p[0] === value ? ' selected' : '') + '>' + p[1] + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function articleCard(a) {
+    var topic = a.topic ? tag(a.topic.replace('/', ' · '), 'info') : '';
+    var company = a.company && a.company !== 'LINE' ? tag(a.company, 'outline') : '';
+    var headlineOnly = a.analysis_basis === 'headline' ? tag('Headline-only analysis', 'warn') : '';
+    var imp = a.importance === 'HIGH' ? tag('High importance', 'warn') : '';
+    var summary = (a.summary || []).length ? '<ul>' + a.summary.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul>' : '';
+    var dup = a.duplicate_count > 0 ? ' · ' + a.duplicate_count + ' other outlet' + (a.duplicate_count > 1 ? 's' : '') : '';
+    return '<article class="card article">' +
+      '<div class="row">' + sentimentTag(a.sentiment) + tag(CATEGORY[a.category] || a.category, a.category === 'LINE' ? 'pos' : 'outline') + company + topic + imp + headlineOnly + '</div>' +
+      '<h3><a href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(a.headline) + '</a></h3>' +
+      '<div class="meta"><b>' + esc(a.media_name) + '</b> · ' + esc(fmtDate(a.published_at || a.collected_at)) + esc(dup) + '</div>' + summary +
+      '<div class="foot"><a class="src" href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">Original Source ↗</a>' +
+      '<span class="small">Keyword: ' + esc(a.keyword_trigger) + (a.recommended_action ? ' · ' + esc(ACTION[a.recommended_action] || a.recommended_action) : '') +
+      (a.business_impact ? ' · Impact ' + esc(titleCase(a.business_impact)) : '') + '</span></div>' +
+      '<a class="url" href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(a.url) + '</a></article>';
+  }
+
+  // ------------------------------------------------------------ views
+
+  function viewHome(my, h) {
+    var period = h.query.period || '7';
+    return rpc('api_overview', period).then(function (o) {
+      if (my !== token) return;
+      var neg = o.by_sentiment.filter(function (s) { return s.label === 'NEGATIVE'; })[0];
+      var sentTotal = o.by_sentiment.reduce(function (s, i) { return s + i.count; }, 0) || 1;
+      var colors = { POSITIVE: 'var(--green)', NEUTRAL: 'var(--g500)', NEGATIVE: 'var(--red)' };
+      var maxDay = Math.max.apply(null, o.daily.map(function (d) { return d.total; }).concat([1]));
+      var html = '<div class="row">' + periodSelect(period, 'period') + '<span class="small">Counted back from the newest article (' + esc(fmtDay(boot.meta.data_until)) + ').</span></div>' +
+        '<div class="grid4">' +
+        tile('Articles', o.total) + tile('LINE coverage', o.line_total) +
+        '<div class="card tile' + (o.negative_line ? ' alert' : '') + '"><div class="label">Negative about LINE</div><div class="value tabular">' + o.negative_line + '</div></div>' +
+        tile('Headline-only analysis', o.headline_only) + '</div>' +
+        '<div class="grid2">' +
+        '<div class="card pad"><h2>Sentiment</h2>' + (o.by_sentiment.length
+          ? '<div class="sent">' + o.by_sentiment.map(function (s) { return '<i style="width:' + (100 * s.count / sentTotal) + '%;background:' + (colors[s.label] || 'var(--g300)') + '"></i>'; }).join('') + '</div>' +
+            '<div class="legend">' + o.by_sentiment.map(function (s) { return '<span><i style="background:' + (colors[s.label] || 'var(--g300)') + '"></i>' + esc(titleCase(s.label)) + ' ' + s.count + '</span>'; }).join('') + '</div>'
+          : '<div class="small">No analysed articles in this period.</div>') + '</div>' +
+        '<div class="card pad"><h2>Coverage by category</h2>' + rankList(o.by_category.map(function (c) { return { label: CATEGORY[c.label] || c.label, count: c.count }; }), null, '') + '</div>' +
+        '</div>' +
+        '<div class="card pad"><h2>Daily volume</h2>' + (o.daily.length
+          ? '<div class="volume">' + o.daily.map(function (d) {
+              return '<div class="col" title="' + esc(d.day) + ': ' + d.total + ' articles, ' + d.negative + ' negative"><i style="height:' + (130 * (d.total - d.negative) / maxDay) + 'px"></i><i class="neg" style="height:' + (130 * d.negative / maxDay) + 'px"></i></div>';
+            }).join('') + '</div><div class="axis"><span>' + esc(o.daily[0].day) + '</span><span>' + esc(o.daily[o.daily.length - 1].day) + '</span></div>' +
+            '<div class="legend"><span><i style="background:var(--green)"></i>Articles</span><span><i style="background:var(--red)"></i>Negative</span></div>'
+          : '<div class="small">No articles in this period.</div>') + '</div>' +
+        '<div class="grid2"><div class="card pad"><h2>Top media</h2>' + rankList(o.top_media, function (m) { return buildHash(['feed'], { media: m, period: period }); }, '') + '</div>' +
+        '<div class="card pad"><h2>Share of voice</h2>' + rankList(o.share_of_voice, function (c) { return buildHash(['feed'], { company: c, period: period }); }, '%') + '</div></div>' +
+        '<div class="card pad"><h2>Latest LINE coverage</h2>' + (o.latest_line.length
+          ? '<div style="display:grid;gap:12px">' + o.latest_line.map(articleCard).join('') + '</div>'
+          : '<div class="muted">No LINE coverage in this period, so no alert is needed.</div>') + '</div>';
+      $('view').innerHTML = html;
+      $('period').onchange = function (e) { updateQuery({ period: e.target.value }); };
+    });
+  }
+  function tile(label, value) { return '<div class="card tile"><div class="label">' + esc(label) + '</div><div class="value tabular">' + value + '</div></div>'; }
+
+  function viewFeed(my, h, fixedCategory) {
+    var q = h.query;
+    var params = {
+      category: fixedCategory || q.category || '', sentiment: q.sentiment || '', importance: q.importance || '', media: q.media || '',
+      company: q.company || '', topic: q.topic || '', q: q.q || '', period: q.period || '7', page: Number(q.page) || 1, page_size: 20,
+    };
+    return rpc('api_articles', params).then(function (r) {
+      if (my !== token) return;
+      var sel = function (id, label, value, options) {
+        return '<select id="' + id + '" aria-label="' + label + '"><option value="">' + label + '</option>' + options.map(function (o) {
+          return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>';
+      };
+      var active = [['q', q.q && '“' + q.q + '”'], ['sentiment', q.sentiment && q.sentiment.toLowerCase()], ['importance', q.importance && q.importance.toLowerCase() + ' importance'],
+        ['media', q.media], ['company', q.company], ['topic', q.topic && q.topic.replace('/', ' · ')]].filter(function (x) { return x[1]; });
+      var pages = Math.max(1, Math.ceil(r.total / r.page_size));
+      var html = '<div class="card controls">' +
+        (fixedCategory ? '' : sel('f_category', 'Category', params.category, Object.keys(CATEGORY).map(function (k) { return [k, CATEGORY[k]]; }))) +
+        sel('f_sentiment', 'Sentiment', params.sentiment, [['POSITIVE', 'Positive'], ['NEUTRAL', 'Neutral'], ['NEGATIVE', 'Negative']]) +
+        sel('f_importance', 'Importance', params.importance, [['HIGH', 'High'], ['MEDIUM', 'Medium'], ['LOW', 'Low']]) +
+        sel('f_media', 'Media', params.media, boot.media.map(function (m) { return [m, m]; })) +
+        periodSelect(params.period, 'f_period') +
+        '<input type="search" id="f_q" placeholder="Search headlines and summaries" value="' + esc(params.q) + '" aria-label="Search">' +
+        active.map(function (a) { return '<button class="chip" data-clear="' + a[0] + '">' + esc(a[1]) + ' ✕</button>'; }).join('') + '</div>' +
+        (r.total === 0 && fixedCategory === 'LINE' && !active.length
+          ? '<div class="card pad" style="text-align:center"><b>No LINE coverage in this period</b><p class="muted">The monitor found nothing about LINE here, so no alert is needed. Competitor, industry and government coverage is on the other pages.</p></div>' : '') +
+        '<div class="muted"><b style="color:var(--g900)">' + r.total + '</b> articles · newest first</div>' +
+        (r.items.length ? r.items.map(articleCard).join('') : '<div class="card empty">No articles match these filters.</div>') +
+        (pages > 1 ? '<div class="pager"><button class="btn secondary" id="prev"' + (r.page <= 1 ? ' disabled' : '') + '>Previous</button><span class="small tabular">Page ' + r.page + ' of ' + pages + '</span><button class="btn secondary" id="next"' + (r.page >= pages ? ' disabled' : '') + '>Next</button></div>' : '');
+      $('view').innerHTML = html;
+      var bind = function (id, key) { var el = $(id); if (el) el.onchange = function (e) { var u = {}; u[key] = e.target.value; updateQuery(u); }; };
+      bind('f_category', 'category'); bind('f_sentiment', 'sentiment'); bind('f_importance', 'importance'); bind('f_media', 'media'); bind('f_period', 'period');
+      $('f_q').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-clear]'), function (b) { b.onclick = function () { var u = {}; u[b.getAttribute('data-clear')] = ''; updateQuery(u); }; });
+      if ($('prev')) $('prev').onclick = function () { updateQuery({ page: String(r.page - 1) }, true); };
+      if ($('next')) $('next').onclick = function () { updateQuery({ page: String(r.page + 1) }, true); };
+    });
+  }
+
+  function viewLibrary(my, h) {
+    return rpc('api_library').then(function (lib) {
+      if (my !== token) return;
+      var query = (h.query.q || '').toLowerCase();
+      var matches = function (t) {
+        if (!query) return true;
+        return [t.key, t.description].concat(t.keywords.reduce(function (a, k) { return a.concat([k.term], k.aliases); }, [])).join(' ').toLowerCase().indexOf(query) >= 0;
+      };
+      var groups = lib.groups.map(function (g) {
+        var topics = g.topics.filter(matches);
+        if (!topics.length) return '';
+        return '<section class="card group"><header><h2>' + esc(g.name) + '</h2>' + (g.description ? '<div class="muted">' + esc(g.description) + '</div>' : '') + '</header>' +
+          topics.map(function (t) {
+            return '<div class="topic"><div class="row"><h3>' + esc(t.name) + '</h3>' + tag(CATEGORY[t.category] || t.category, t.category === 'LINE' ? 'pos' : 'outline') +
+              (t.judged ? tag('Picked by AI from the article', 'info') : '') + (t.report_cap !== null ? tag('Report: max ' + t.report_cap + ' per day', 'outline') : '') +
+              '<span class="muted" style="margin-left:auto"><b class="tabular" style="color:var(--g900)">' + t.articles_30d + '</b> in 30 days · <span class="tabular">' + t.articles_total + '</span> total</span></div>' +
+              (t.description ? '<div class="muted" style="margin-top:4px">' + esc(t.description) + '</div>' : '') +
+              (t.keywords.length
+                ? '<ul class="kw">' + t.keywords.map(function (k) {
+                    var tip = [k.aliases.length ? 'Also matches: ' + k.aliases.join(', ') : '', k.scope === 'lead' ? 'Counts only in the headline or first paragraph' : 'Counts anywhere in the article', k.case_sensitive ? 'Exact capitalisation' : ''].filter(Boolean).join(' · ');
+                    return '<li title="' + esc(tip) + '">' + esc(k.term) + (k.aliases.length ? ' <span>+' + k.aliases.length + '</span>' : '') + '</li>'; }).join('') + '</ul>'
+                : '<div class="small" style="margin-top:12px">' + (t.judged ? 'No search term: the AI assigns this topic while reading.' : 'No search terms yet.') + '</div>') +
+              (t.articles_total ? '<div style="margin-top:12px"><a class="src" href="' + esc(buildHash(['feed'], { topic: t.key, period: 'all' })) + '">View articles</a></div>' : '') + '</div>';
+          }).join('') + '</section>';
+      }).join('');
+      $('view').innerHTML = '<div class="card pad"><h2>What LINE Watch looks for</h2><ul class="muted" style="margin:0;padding-left:20px;display:grid;gap:4px">' +
+        '<li><b style="color:var(--g900)">Indonesian media only.</b> Links hosted under another country’s domain are dropped.</li>' +
+        '<li><b style="color:var(--g900)">LINE services count even when mentioned in passing.</b> Priority: LINE Bank by Hana Bank, LINE Webtoon, LINE Games (Let’s Get Rich, LINE Rangers).</li>' +
+        '<li><b style="color:var(--g900)">Competitors and industry:</b> every article stays in the feed; the daily report shows at most 5 per topic, prominent media first.</li>' +
+        '<li><b style="color:var(--g900)">Articles from outlets that are only on Google News</b> are analysed from the headline and snippet and marked “Headline-only analysis”; their link opens the publisher’s page.</li></ul></div>' +
+        '<div class="controls" style="padding:0"><input type="search" id="lib_q" placeholder="Search topics and keywords" value="' + esc(h.query.q || '') + '" aria-label="Search topics and keywords"></div>' +
+        (groups || '<div class="card empty">No topic or keyword matches “' + esc(h.query.q || '') + '”.</div>');
+      $('lib_q').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }); };
+    });
+  }
+
+  function viewReports(my) {
+    $('view').innerHTML = '<div class="card empty"><b>Reports</b><p>The Global Daily Monitoring report (PDF, Excel, CSV, HTML) arrives in phase 3.</p></div>';
+    return Promise.resolve();
+  }
+
+  // ------------------------------------------------------------ shell
+
+  var TITLES = { home: 'Home', feed: 'Latest feed', library: 'Topic library', reports: 'Reports' };
+
+  function render() {
+    var h = parseHash();
+    var my = ++token;
+    var area = h.path[0] || 'home';
+    var category = area === 'coverage' ? (h.path[1] || '').toUpperCase() : '';
+    var current = area === 'coverage' ? '#/coverage/' + category : '#/' + area;
+    $('nav').innerHTML = NAV.map(function (n) {
+      return '<a href="' + n[0] + '" class="' + (n[0] === current ? 'active' : '') + (n[2] ? ' soon' : '') + '">' + esc(n[1]) + '</a>';
+    }).join('');
+    $('title').textContent = area === 'coverage' ? (CATEGORY[category] || 'Coverage') + ' coverage' : (TITLES[area] || 'Home');
+    $('view').innerHTML = '<div class="empty">Loading…</div>';
+    var p = area === 'feed' ? viewFeed(my, h, '') : area === 'coverage' ? viewFeed(my, h, CATEGORY[category] ? category : '')
+      : area === 'library' ? viewLibrary(my, h) : area === 'reports' ? viewReports(my) : viewHome(my, h);
+    p.catch(function (e) { if (my === token) $('view').innerHTML = '<div class="error">Something went wrong: ' + esc(e.message) + '</div>'; });
+  }
+
+  function start() {
+    $('userEmail').textContent = BOOT.email;
+    $('userRole').textContent = BOOT.isAdmin ? 'Admin' : 'Operator';
+    rpc('api_bootstrap').then(function (b) {
+      boot = b;
+      $('status').textContent = b.meta.article_count + ' articles · data up to ' + fmtDay(b.meta.data_until) +
+        (b.meta.last_update_at ? ' · last updated ' + fmtDate(b.meta.last_update_at) : ' · not updated yet');
+      window.addEventListener('hashchange', render);
+      render();
+    }).catch(function (e) { $('view').innerHTML = '<div class="error">Could not load: ' + esc(e.message) + '</div>'; });
+  }
+
+  start();
+})();
+</script>

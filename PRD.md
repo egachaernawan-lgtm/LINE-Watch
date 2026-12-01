@@ -201,5 +201,5 @@ A full morning run (about 35 feeds, 650 pages, 50 LLM batches, requests in paral
 
 - Python stack: ingestion, analysis and reports work locally. About 800 articles are stored; analysis is being caught up at about 50 articles per run on `gemini-3.1-flash-lite`.
 - Vercel demo: live from `snapshot.json`.
-- Apps Script: **resumed** (2026-11-17). Decisions D1 to D14 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. The feasibility spike ran (M1.5): see 6.6. Next step: M0/phase 1.
+- Apps Script: **resumed** (2026-11-17). Decisions D1 to D14 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. The feasibility spike ran (M1.5): see 6.6. **Phase 1 is built** (`appsscript/app/`, 2026-12-01): Sheet schema, allow-list, Home, feed, coverage pages and Topic library on the 108 starter articles; 12 tests pass and it was checked in a browser against the real server code, but it has not been installed in Apps Script yet. Next: install it (README), then phase 2 (the Update job).
 - Topic library (F13): built on the Python stack and the Next.js app (Library page, topic filter). Apps Script phases will need to port the topic model.
