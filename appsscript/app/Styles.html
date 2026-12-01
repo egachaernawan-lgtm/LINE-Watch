@@ -109,6 +109,20 @@
   .runbar .btn { height: 30px; padding: 0 12px; font-size: 13px; }
   .empty { padding: 32px 20px; text-align: center; color: var(--g700); }
   .error { padding: 20px; background: var(--red-tint); color: var(--red); border-radius: 12px; font-weight: 700; }
+  .alertrow { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--g200); }
+  .alertrow > div:first-child { flex: 1; min-width: 0; }
+  .alertrow:first-of-type { border-top: 0; }
+  .switch { position: relative; width: 40px; height: 24px; flex: none; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
+  .switch i { position: absolute; inset: 0; border-radius: 99px; background: var(--g300); transition: background .15s; }
+  .switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + i { background: var(--green); }
+  .switch input:checked + i::after { transform: translateX(16px); }
+  .switch input:focus-visible + i { outline: 2px solid var(--green); outline-offset: 2px; }
+  .formgrid { display: grid; gap: 12px; grid-template-columns: repeat(3, 1fr); }
+  .field { display: grid; gap: 4px; font-size: 13px; color: var(--g700); }
+  .field input { height: 36px; border: 1px solid var(--g300); border-radius: 8px; padding: 0 12px; background: #fff; color: var(--g900); min-width: 0; }
+  .field select { max-width: none; width: 100%; }
   .pager { display: flex; justify-content: center; align-items: center; gap: 12px; padding-top: 8px; }
 
   @media (max-width: 900px) {
@@ -121,5 +135,6 @@
     .topbar, .content, .runbar { padding-left: 16px; padding-right: 16px; }
     .grid4 { grid-template-columns: repeat(2, 1fr); }
     .grid2 { grid-template-columns: 1fr; }
+    .formgrid { grid-template-columns: 1fr; }
   }
 </style>

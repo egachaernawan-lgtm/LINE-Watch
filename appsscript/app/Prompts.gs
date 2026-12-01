@@ -152,3 +152,51 @@ function parseTranslation_(msg, wantedIds) {
   });
   return { results: out };
 }
+
+// ---------------------------------------------------------------- narratives
+
+var NARRATIVE_RULES =
+  'You are a media analyst on the communications team of LINE Indonesia. You receive recent Indonesian news headlines, each with an id.\n' +
+  'Group them into narratives: distinct stories or themes that several articles are talking about (for example one product launch, one regulation, one incident, one competitor move).\n' +
+  'Rules:\n' +
+  '- A narrative needs at least 2 articles. Leave an article out when it belongs to no narrative. An article belongs to at most one narrative.\n' +
+  '- At most 12 narratives, most important first (LINE-related ones before the rest).\n' +
+  '- name: 2 to 6 words in English. summary: one English sentence saying what the story is. key_phrases: up to 4 short English phrases.\n' +
+  '- Use only the ids you were given and judge only from the headlines; add no facts.\n';
+
+function narrativeSchema_() {
+  return {
+    type: 'object', additionalProperties: false, required: ['narratives'],
+    properties: { narratives: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['name', 'summary', 'key_phrases', 'article_ids'],
+      properties: { name: { type: 'string' }, summary: { type: 'string' }, key_phrases: { type: 'array', items: { type: 'string' } }, article_ids: { type: 'array', items: { type: 'integer' } } } } } },
+  };
+}
+
+/** items: {id, category, media, headline} */
+function narrativeBody_(items, model, effort) {
+  var text = items.map(function (i) { return 'id=' + i.id + ' | ' + i.category + ' | ' + i.media + ' | ' + i.headline; }).join('\n') +
+    '\n\nReturn the narratives.';
+  return {
+    model: model, max_tokens: 4096, system: NARRATIVE_RULES, messages: [{ role: 'user', content: text }],
+    output_config: { effort: effort, format: { type: 'json_schema', schema: narrativeSchema_() } },
+  };
+}
+
+/** Messages API answer -> {narratives: [{name, summary, key_phrases, article_ids}]} or {error}. Drops unknown ids, repeats and groups under 2. */
+function parseNarratives_(msg, wantedIds) {
+  if (!msg || msg.stop_reason === 'refusal') return { error: { kind: 'refusal', message: 'Claude declined this request' } };
+  if (msg.stop_reason === 'max_tokens') return { error: { kind: 'truncated', message: 'Claude ran out of output space' } };
+  var text = (msg.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  var parsed;
+  try { parsed = JSON.parse(text); } catch (e) { return { error: { kind: 'bad_output', message: 'The answer was not valid JSON' } }; }
+  var used = {};
+  var out = [];
+  (parsed.narratives || []).forEach(function (n) {
+    var ids = (n.article_ids || []).filter(function (id) { if (wantedIds.indexOf(id) < 0 || used[id]) return false; used[id] = true; return true; });
+    if (ids.length < 2 || !String(n.name || '').trim()) { ids.forEach(function (id) { delete used[id]; }); return; }
+    out.push({ name: String(n.name).trim().slice(0, 80), summary: String(n.summary || '').trim().slice(0, 300),
+      key_phrases: (n.key_phrases || []).map(function (p) { return String(p).trim(); }).filter(Boolean).slice(0, 4), article_ids: ids });
+  });
+  return { narratives: out.slice(0, 12) };
+}

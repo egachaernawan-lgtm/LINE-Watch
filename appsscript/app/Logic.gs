@@ -56,6 +56,7 @@ function queryArticles_(prepared, params) {
     if (params.media && a.media_name !== params.media) return false;
     if (params.company && a.company !== params.company) return false;
     if (params.topic && a.topic !== params.topic) return false;
+    if (params.ids && !params.ids[a.id]) return false;
     if (q) {
       var hay = normalizeText_([a.headline, a.media_name, a.keyword_trigger, a.company, a.topic].concat(a.summary || []).join(' '));
       if (hay.indexOf(q) < 0) return false;

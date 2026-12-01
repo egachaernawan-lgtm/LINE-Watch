@@ -409,11 +409,16 @@ function finishRun_(run) {
   clearTab_('queue');
   pruneSeen_();
   setSetting_('last_update_at', new Date().toISOString());
+  var alertNote = '';
+  try {
+    var al = runAlerts_();
+    if (al.fired) alertNote = ' ' + al.fired + ' alert' + (al.fired === 1 ? '' : 's') + ' fired' + (al.error ? ' (email failed: ' + al.error + ')' : ', emailed to the admins') + '.';
+  } catch (e) { alertNote = ' Alerts could not be checked: ' + String(e.message || e).slice(0, 120); }
   run.status = 'done';
   run.finished_at = new Date().toISOString();
   run.message = c.inserted + ' new article' + (c.inserted === 1 ? '' : 's') + ', ' + c.duplicates + ' duplicate' + (c.duplicates === 1 ? '' : 's') + ', ' +
     c.analyzed + ' analysed' + (pendingLeft ? ', ' + pendingLeft + ' still waiting for analysis' : '') + '.' +
-    (c.source_errors ? ' ' + c.source_errors + ' feed(s) could not be read (see the sources tab).' : '') + (st.warnings.length ? ' ' + st.warnings.join(' ') : '');
+    (c.source_errors ? ' ' + c.source_errors + ' feed(s) could not be read (see the sources tab).' : '') + (st.warnings.length ? ' ' + st.warnings.join(' ') : '') + alertNote;
   clearBackup_();
 }
 

@@ -146,12 +146,12 @@ test("cell conversion tolerates dates, blanks and bad JSON", () => {
 test("setup reports the tabs it created, so a re-run after an upgrade shows the new ones", () => {
   const app = createApp();
   app.call("setup");
-  assert.match(app.toasts.at(-1), /new tabs: articles, sources, keywords, topics, runs, settings, queue, seen/);
+  assert.match(app.toasts.at(-1), /new tabs: articles, sources, keywords, topics, runs, settings, queue, seen, alert_rules, alerts, narratives/);
   app.call("setup");
   assert.match(app.toasts.at(-1), /new tabs: none/);
   app.sheets.delete("queue");
   app.sheets.delete("seen");
   app.call("setup");
   assert.match(app.toasts.at(-1), /new tabs: queue, seen/);
-  assert.deepEqual([...app.sheets.keys()].sort(), ["articles", "keywords", "queue", "runs", "seen", "settings", "sources", "topics"]);
+  assert.deepEqual([...app.sheets.keys()].sort(), ["alert_rules", "alerts", "articles", "keywords", "narratives", "queue", "runs", "seen", "settings", "sources", "topics"]);
 });

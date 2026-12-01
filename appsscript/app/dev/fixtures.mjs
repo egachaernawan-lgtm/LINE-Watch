@@ -35,6 +35,14 @@ export const FIXTURES = {
 export function fakeClaude(req) {
   const body = JSON.parse(req.payload);
   const prompt = body.messages[0].content;
+  const reply = (obj) => ({ code: 200, text: JSON.stringify({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(obj) }], usage: {} }) });
+  if (body.system.startsWith("You translate")) { // English headlines for the report
+    return reply({ results: [...prompt.matchAll(/=== ITEM id=(\d+) ===\nMedia: (.*)\nHeadline: (.*)\n/g)].map((m) => ({ id: Number(m[1]), headline_en: `[EN] ${m[3]}`, summary_en: "" })) });
+  }
+  if (body.system.includes("Group them into narratives")) { // stories
+    const ids = [...prompt.matchAll(/id=(\d+) \|/g)].map((m) => Number(m[1]));
+    return reply({ narratives: [0, 1, 2].map((k) => ({ name: ["Pay launch", "Messaging features", "Privacy rules"][k], summary: "Sample story " + (k + 1) + ".", key_phrases: ["phrase " + (k + 1)], article_ids: ids.slice(k * 4, k * 4 + 4) })) });
+  }
   const results = [...prompt.matchAll(/=== ARTICLE id=(\d+) ===\nMonitoring category: (\w+)\nMatched keyword: (.*)\nMedia: (.*)\nEvidence: (.*)\nHeadline: (.*)\n/g)].map((m) => ({
     id: Number(m[1]), is_relevant: true, summary: [`Ringkasan: ${m[6]}`], sentiment: m[2] === "LINE" ? "POSITIVE" : "NEUTRAL",
     importance: m[2] === "LINE" ? "HIGH" : "LOW", business_impact: "LOW", recommended_action: "MONITOR",

@@ -18,6 +18,11 @@ var TAB_COLUMNS = {
   queue: ['key', 'source', 'source_kind', 'url', 'title', 'snippet', 'content', 'published_at', 'publisher', 'publisher_url', 'status'],
   // items already looked at that did not match any keyword, so tomorrow's run does not fetch them again
   seen: ['key', 'seen_at'],
+  // alert rules (Alerts.gs) and the log of alerts that fired
+  alert_rules: ['id', 'name', 'enabled', 'category', 'company', 'topic', 'sentiment', 'importance', 'action', 'keyword', 'min_count', 'window_hours', 'created_by', 'created_at'],
+  alerts: ['id', 'fired_at', 'rule_id', 'rule_name', 'article_ids', 'count', 'emailed_to', 'error'],
+  // story groups made by Claude (Narratives.gs)
+  narratives: ['id', 'name', 'summary', 'key_phrases', 'article_ids', 'generated_at', 'period_days'],
 };
 
 /** Default operators (the PRD's starting allow-list). Only written when the property is not set yet. */
@@ -62,6 +67,9 @@ function setup() {
   done.push(writeRowsIfEmpty_(ss.getSheetByName('topics'), 'topics', SEED.topics.map(function (t) { return withDefaults_(t, { is_active: true }); })) + ' topics');
   done.push(writeRowsIfEmpty_(ss.getSheetByName('keywords'), 'keywords', SEED.keywords.map(function (k) { return withDefaults_(k, { is_active: true }); })) + ' keywords');
   done.push(writeRowsIfEmpty_(ss.getSheetByName('sources'), 'sources', SEED.sources.map(function (s) { return withDefaults_(s, { is_active: true }); })) + ' sources');
+  done.push(writeRowsIfEmpty_(ss.getSheetByName('alert_rules'), 'alert_rules', ALERT_DEFAULT_RULES.map(function (r, i) {
+    return withDefaults_(r, { id: 'a_default' + (i + 1), enabled: true, created_by: 'setup', created_at: new Date().toISOString() });
+  })) + ' alert rules');
   var settings = ss.getSheetByName('settings');
   done.push(writeRowsIfEmpty_(settings, 'settings', [
     { key: 'prominent_media', value: SEED.prominent_media },

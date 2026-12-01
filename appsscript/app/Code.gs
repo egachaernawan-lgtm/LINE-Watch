@@ -59,7 +59,17 @@ function api_overview(period) {
 
 function api_articles(params) {
   requireUser_();
-  return queryArticles_(loadData_().prepared, params || {});
+  params = params || {};
+  var data = loadData_();
+  if (params.narrative) { // feed filtered to one narrative: the Sheet holds its article ids
+    var n = readTab_('narratives').map(toNarrative_).filter(function (x) { return x.id === String(params.narrative); })[0];
+    params.ids = {};
+    (n ? n.article_ids : []).forEach(function (id) { params.ids[id] = true; });
+    params.period = 'all';
+  }
+  var out = queryArticles_(data.prepared, params);
+  if (params.narrative) out.narrative_name = n ? n.name : '';
+  return out;
 }
 
 function api_library() {
@@ -112,4 +122,42 @@ function reportShown_Count_(r) { return r.sections.reduce(function (n, s) { retu
 function api_reportFile(day, format) {
   requireUser_();
   return reportFile_(dailyReport_(String(day || ''), true), String(format || ''));
+}
+
+// ---------------------------------------------------------------- Alerts (see Alerts.gs)
+
+function api_alerts() {
+  var user = requireUser_();
+  var view = alertsView_(readTab_('alert_rules').map(toRule_), readTab_('alerts'));
+  view.can_edit = user.isAdmin;
+  view.admins = adminEmails_();
+  view.topics = readTab_('topics').map(toTopic_).filter(function (t) { return t.is_active; }).map(function (t) { return { key: t.key, label: t.group + ' / ' + t.name }; });
+  return view;
+}
+
+function requireAdmin_() {
+  var user = requireUser_();
+  if (!user.isAdmin) throw new Error('Only admins can change alerts');
+  return user;
+}
+
+function api_saveAlert(rule) { var user = requireAdmin_(); var saved = saveRule_(rule || {}, user.email); saved.description = ruleDescription_(saved); return saved; }
+function api_toggleAlert(id, enabled) { requireAdmin_(); setRuleEnabled_(id, !!enabled); return true; }
+function api_deleteAlert(id) { requireAdmin_(); deleteRule_(id); return true; }
+function api_alertPreview(rule) { requireAdmin_(); return alertPreview_(validateRule_(rule), loadData_().prepared); }
+
+// ---------------------------------------------------------------- Narratives (see Narratives.gs)
+
+function api_narratives() {
+  requireUser_();
+  return narrativesView_(readTab_('narratives').map(toNarrative_), loadData_().prepared);
+}
+
+/** Any operator may refresh: it is one Claude request (a few cents at most). */
+function api_refreshNarratives() {
+  requireUser_();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) throw new Error('An update or another refresh is running. Try again in a minute.');
+  try { refreshNarratives_(NARRATIVE_DAYS); } finally { lock.releaseLock(); }
+  return api_narratives();
 }

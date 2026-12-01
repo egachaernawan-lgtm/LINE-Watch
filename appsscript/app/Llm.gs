@@ -99,3 +99,30 @@ function translateBatches_(batches) {
   }
   return out;
 }
+
+/** One request: items -> {narratives} or {error}. A rate limit or server error is retried once. */
+function clusterNarratives_(items) {
+  var cfg = llmConfig_();
+  if (!cfg.key) throw new Error('ANTHROPIC_API_KEY is not set (Project Settings > Script properties)');
+  var req = {
+    url: 'https://api.anthropic.com/v1/messages', method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' }, payload: JSON.stringify(narrativeBody_(items, cfg.model, cfg.effort)),
+  };
+  var ids = items.map(function (i) { return i.id; });
+  for (var attempt = 0; attempt < 2; attempt++) {
+    if (attempt) Utilities.sleep(3000);
+    var resp = UrlFetchApp.fetch(req.url, req);
+    var code = resp.getResponseCode();
+    var text = resp.getContentText();
+    if (code === 200) {
+      var parsed;
+      try { parsed = JSON.parse(text); } catch (e) { return { error: { kind: 'bad_output', message: 'Unreadable API answer' } }; }
+      return parseNarratives_(parsed, ids);
+    }
+    var kind = claudeErrorKind_(code, text);
+    if ((kind === 'rate' || kind === 'server') && attempt === 0) continue;
+    var msg = text;
+    try { msg = JSON.parse(text).error.message; } catch (e) { /* raw */ }
+    return { error: { kind: kind, message: 'HTTP ' + code + ': ' + String(msg).slice(0, 200) } };
+  }
+}
