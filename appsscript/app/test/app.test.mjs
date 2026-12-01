@@ -142,3 +142,16 @@ test("cell conversion tolerates dates, blanks and bad JSON", () => {
   assert.deepEqual(clone(parseJsonList_("")), []);
   assert.equal(toArticle_({ id: "12", is_relevant: "", duplicate_count: "" }).is_relevant, true);
 });
+
+test("setup reports the tabs it created, so a re-run after an upgrade shows the new ones", () => {
+  const app = createApp();
+  app.call("setup");
+  assert.match(app.toasts.at(-1), /new tabs: articles, sources, keywords, topics, runs, settings, queue, seen/);
+  app.call("setup");
+  assert.match(app.toasts.at(-1), /new tabs: none/);
+  app.sheets.delete("queue");
+  app.sheets.delete("seen");
+  app.call("setup");
+  assert.match(app.toasts.at(-1), /new tabs: queue, seen/);
+  assert.deepEqual([...app.sheets.keys()].sort(), ["articles", "keywords", "queue", "runs", "seen", "settings", "sources", "topics"]);
+});

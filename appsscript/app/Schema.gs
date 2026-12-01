@@ -56,7 +56,8 @@ function writeRowsIfEmpty_(sh, tab, objects) {
 function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var done = [];
-  Object.keys(TAB_COLUMNS).forEach(function (tab) { ensureTab_(ss, tab); });
+  var created = [];
+  Object.keys(TAB_COLUMNS).forEach(function (tab) { if (ensureTab_(ss, tab).created) created.push(tab); });
 
   done.push(writeRowsIfEmpty_(ss.getSheetByName('topics'), 'topics', SEED.topics.map(function (t) { return withDefaults_(t, { is_active: true }); })) + ' topics');
   done.push(writeRowsIfEmpty_(ss.getSheetByName('keywords'), 'keywords', SEED.keywords.map(function (k) { return withDefaults_(k, { is_active: true }); })) + ' keywords');
@@ -71,7 +72,8 @@ function setup() {
   if (!props.getProperty('ADMIN_EMAILS')) props.setProperty('ADMIN_EMAILS', DEFAULT_ADMINS);
   if (!props.getProperty('ALLOWED_EMAILS')) props.setProperty('ALLOWED_EMAILS', DEFAULT_ADMINS);
 
-  var msg = 'Setup done. Added: ' + done.join(', ') + '. Next: run seedArticles() for the starter data, then Deploy > New deployment > Web app.';
+  var msg = 'Setup done. ' + Object.keys(TAB_COLUMNS).length + ' tabs checked, new tabs: ' + (created.join(', ') || 'none') + '. Rows added: ' + done.join(', ') +
+    '. Next: run seedArticles() if the articles tab is empty, then Deploy > New deployment > Web app.';
   Logger.log(msg);
   ss.toast(msg, 'LINE Watch', 10);
 }
