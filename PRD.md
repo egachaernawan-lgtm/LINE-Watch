@@ -98,10 +98,10 @@ LINE-Watch/
    - Done when: the global team can open the web app with their Workspace account and browse real analysed articles.
 2. **Ingestion and analysis.**
    - Collect the feeds from `sources.yaml` and `keywords.yaml`; keyword filter and classification (F1, F2).
-   - Decode Google News links to the original article URL (D4); fall back to the Google News link if decoding fails.
+   - Google News items keep their Google News link as the source link and are analysed from the headline and snippet only, marked "headline-only" (D14). Direct publisher feeds get full-article analysis.
    - Dedupe by URL hash and title fingerprint (F3).
    - Gemini analysis in small batches that fit one execution; LINE first; retry rules as F5.
-   - Done when: new articles appear in the Sheet and dashboard within 15 minutes of publication, with analysis, and a failed Gemini call never loses an article.
+   - Done when: after the operator presses Update, new articles appear in the Sheet and dashboard with analysis, and a failed LLM call never loses an article.
 3. **Reports and operations.**
    - Daily and monthly report (F8): HTML preview, PDF, Excel, CSV, plus a Google Doc/Drive export.
    - Narratives and Alerts screens (F12): ported from the design handoff (Narratives, Alerts list, Create alert).
@@ -115,7 +115,7 @@ LINE-Watch/
 | Per-execution time limit (about 6 minutes; confirm the limit for the Workspace edition) | A full ingest plus analysis cannot run in one execution | Split into small batches per trigger run; keep a work queue in the Sheet |
 | Daily quotas (URL fetches, trigger runtime, email) | Runs stop when exhausted | Measure real usage in phase 2; budget for 35 sources every 15 minutes; alert on quota errors |
 | No article-extraction library | Less accurate body text and summaries | Use feed text plus simple HTML cleaning; check accuracy against labelled samples (section 7) |
-| Google News links need decoding | Outlets that only have a Google News feed (for example Detik, Kompas, Kontan) cannot be linked to the original; Google may rate-limit decoding | Implement decoding (D4); fall back to the Google News link, which still opens the publisher page; log decode failures |
+| Google News links cannot be decoded from Apps Script | The spike got HTTP 429 on every decode call, so outlets reachable only through Google News (Kompas, Kontan, Bisnis, Suara, IDN Times) and the brand-keyword searches have no full text | Option A (D14): keep the Google News link (it still opens the publisher page), analyse from headline and snippet, mark "headline-only". Revisit a decoder outside Apps Script only if the team finds the gap matters |
 | Gemini billing deferred (D6) | Free-tier quotas returned 429 errors in testing, so live analysis in phase 2 may be incomplete | Billing is enabled on the owner's own account (D11) so quota errors should not block the pilot; hand over to a company-owned project later |
 | Sheets as database | Slow past tens of thousands of rows; 10M-cell limit | Monthly archive tabs; BigQuery later |
 | Gemini model availability | On 2026-11-05 `gemini-3.8-flash` hung without error while `gemini-3.1-flash-lite` answered in about 1.5 seconds | Configurable model name, request timeout, fallback model |
@@ -139,7 +139,7 @@ Proposed targets, to be confirmed with the global team:
 |---|---|
 | M0 | PRD approved; `appsscript/` skeleton, `clasp` login, Sheet schema (owner account confirmed) |
 | M1 | Phase 1 complete: read-only dashboard on real data |
-| M1.5 | Feasibility spike passed (section 6.5): the morning run fits the Apps Script limits |
+| M1.5 | Feasibility spike (section 6.5): **passed with one finding** (2026-11-17): everything fits the limits except Google News decoding (blocked, see D14) |
 | M2 | Phase 2 complete: the operator's Update button collects and analyses new articles, with progress shown |
 | M3 | Phase 3 complete: reports, admin, alerts, runbook; pilot with the comms team |
 | M4 | Full rollout |
@@ -155,7 +155,7 @@ Decided on 2026-11-10:
 | D1 | Owner account | ega.chaernawan@linecorp.com owns the Apps Script project and the Sheets |
 | D2 | Access model | Allow-list of up to 10 operator emails. Starts with 2 admins: bambang.ramdhan@linecorp.com and wulandari.fajarriani@linecorp.com |
 | D3 | Custom domain | Not needed; use the default web app URL |
-| D4 | Google News-only outlets | Implement link decoding in phase 2, with fallback to the Google News link |
+| D4 | Google News-only outlets | Superseded by D14 (decoding is blocked from Apps Script) |
 | D5 | Narratives and Alerts (F12) | In scope for rollout (phase 3) |
 | D6 | Gemini | Billing owner was to be bambang.ramdhan@linecorp.com (about 2026-11-24); superseded by D11 for now |
 | D7 | Retention | 90 days in the main `articles` tab; older rows moved monthly to a yearly archive spreadsheet and kept; reports kept forever |
@@ -166,6 +166,8 @@ Decided on 2026-11-10:
 | D11 | Billing | Available on 2026-11-17 on the owner's own account. Needs a handover to a company-owned billing project and a key rotation later |
 | D13 | LLM provider | Candidate: Claude Haiku 5.5 (prepaid credit, about $5 to start; $0.10 / $0.50 per million input/output tokens, tokens count about 30% higher than older models). Gemini stays supported in the spike. Decide after the spike compares quality on real articles |
 | D12 | Platform | Apps Script is mandated by the CPO and the global team. The Python stack stays as the reference implementation |
+
+| D14 | Google News handling | Option A: keep the Google News link as the source link, analyse from headline and snippet only, flag "headline-only"; direct feeds get full text. Direct feeds confirmed working from Apps Script: Tribunnews, Kumparan, Tempo, Katadata and the existing list; Bisnis returns 403; Kompas, Kontan, Suara, IDN Times have no usable feed |
 
 Still open:
 1. **Remaining operators:** up to 8 more emails can be added later; roles (admin or operator) to be set when they are.
@@ -182,9 +184,22 @@ A morning run (35 sources, Google News link decoding, page fetches, Gemini analy
 
 Before building, a **feasibility spike** (`appsscript/spike/`) measures, inside Apps Script: feed fetch and parse time, Google News link decoding (success rate, time), article page fetch, one Gemini batch call, and a Sheet write, plus the number of URL fetches used. Pass criteria are in `appsscript/spike/README.md`.
 
+### 6.6 Spike results (2026-11-17)
+
+| Step | Result |
+|---|---|
+| Collect 9 feeds | 2.8 s, 504 items (35 sources projects to about 11 s) |
+| Google News decode | **0 of 12, HTTP 429** even after retries; not a temporary throttle |
+| Fetch 15 article pages | 15 of 15 ok in 4.2 s, average 3,597 characters |
+| Claude Haiku 5.5, batch of 5 | 5 of 5 analyses in 8 s; Indonesian summaries accurate and concise |
+| Sheet write | 1.5 s |
+| Whole run | 37 s, 40 URL fetches |
+
+A full morning run (about 35 feeds, 650 pages, 50 LLM batches, requests in parallel) is projected at 1 to 2 chunks of 5 minutes and roughly 750 URL fetches, well inside the limits. Caveat: the spike prompt did not pass the monitoring category and matched keyword, so it flagged competitor articles as not relevant to LINE; the real prompt (as in the Python backend) includes them and must be re-checked in phase 2. Headline-only analysis (D14) is not yet tested.
+
 ## 10. Current status (2026-11-17)
 
 - Python stack: ingestion, analysis and reports work locally. About 800 articles are stored; analysis is being caught up at about 50 articles per run on `gemini-3.1-flash-lite`.
 - Vercel demo: live from `snapshot.json`.
-- Apps Script: **resumed** (2026-11-17). Decisions D1 to D12 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. Current step: the feasibility spike (M1.5), then M0/phase 1.
+- Apps Script: **resumed** (2026-11-17). Decisions D1 to D14 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. The feasibility spike ran (M1.5): see 6.6. Next step: M0/phase 1.
 - Topic library (F13): built on the Python stack and the Next.js app (Library page, topic filter). Apps Script phases will need to port the topic model.

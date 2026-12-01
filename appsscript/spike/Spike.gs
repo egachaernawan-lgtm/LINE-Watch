@@ -131,6 +131,49 @@ function testDecodeOnly() {
   out.forEach(function (o, i) { Logger.log((o.url || ('FAILED: ' + o.error)) + '  <-  ' + items[i].title.slice(0, 60)); });
 }
 
+/**
+ * Decode ONE link at a time with a pause between them. If testDecodeOnly (a batch of 5) gets HTTP 429
+ * but this works, Google is throttling batches or bursts, and a paced decoder is the fix.
+ */
+function testDecodeSingles() {
+  var res = fetchAll_({ n: 0 }, [{ url: SPIKE.feeds[SPIKE.feeds.length - 1].url }]);
+  var items = parseRss_(res[0].text).slice(0, 4);
+  Logger.log('feed HTTP ' + res[0].code + ', ' + items.length + ' items');
+  items.forEach(function (it, i) {
+    var t = Date.now();
+    var o = decodeGn_({ n: 0 }, [it.link])[0];
+    Logger.log((i + 1) + '. ' + (o.url || ('FAILED: ' + o.error)) + '  (' + (Date.now() - t) + ' ms)');
+    if (i < items.length - 1) Utilities.sleep(4000);
+  });
+}
+
+/**
+ * Do the Indonesian publishers that only exist on Google News in our sources have a feed of their own?
+ * If Apps Script can read these directly, no Google News decoding is needed for them.
+ * Logs HTTP status, item count and the newest title per candidate URL.
+ */
+function testPublisherFeeds() {
+  var candidates = [
+    ['Detik News', 'https://news.detik.com/rss'],
+    ['Detik Inet', 'https://inet.detik.com/rss'],
+    ['Detik Finance', 'https://finance.detik.com/rss'],
+    ['Detik Health', 'https://health.detik.com/rss'],
+    ['Detik Sport', 'https://sport.detik.com/rss'],
+    ['Tribunnews', 'https://www.tribunnews.com/rss'],
+    ['Tribun Tekno', 'https://www.tribunnews.com/tekno/rss'],
+    ['Kumparan', 'https://lapi.kumparan.com/v2.0/rss/'],
+    ['Kontan', 'https://www.kontan.co.id/rss'],
+    ['Bisnis', 'https://www.bisnis.com/rss'],
+    ['Viva', 'https://www.viva.co.id/get/all'],
+    ['Merdeka', 'https://www.merdeka.com/feed/'],
+  ];
+  var res = fetchAll_({ n: 0 }, candidates.map(function (c) { return { url: c[1] }; }));
+  res.forEach(function (r, i) {
+    var items = r.ok ? parseRss_(r.text) : [];
+    Logger.log(candidates[i][0] + ': HTTP ' + r.code + (r.error ? ' (' + r.error + ')' : '') + ', ' + items.length + ' items' + (items[0] ? ', newest: ' + items[0].title.slice(0, 60) : ''));
+  });
+}
+
 // ---------------------------------------------------------------- pure helpers (no Apps Script services)
 
 function gnSearchUrl_(q) {
@@ -237,10 +280,29 @@ function fetchAll_(calls, requests) {
     return { url: r.url, method: r.method || 'get', headers: r.headers, payload: r.payload, contentType: r.contentType,
       muteHttpExceptions: true, followRedirects: r.followRedirects !== false };
   });
-  return UrlFetchApp.fetchAll(reqs).map(function (r) {
+  var shape = function (r) {
     var code = r.getResponseCode();
     return { ok: code >= 200 && code < 300, code: code, text: r.getContentText(), headers: r.getHeaders() };
-  });
+  };
+  try {
+    return UrlFetchApp.fetchAll(reqs).map(shape);
+  } catch (e) {
+    // fetchAll throws for the whole batch when one host fails (e.g. DNS error). Retry one by one so a single
+    // bad feed cannot stop a run; the failed request comes back as code 0 with the error message.
+    return reqs.map(function (req) {
+      try {
+        return shape(UrlFetchApp.fetch(req.url, req));
+      } catch (err) {
+        return { ok: false, code: 0, text: '', headers: {}, error: String(err).replace(/^Exception: /, '').slice(0, 120) };
+      }
+    });
+  }
+}
+
+function headerOf_(headers, name) {
+  var found = null;
+  Object.keys(headers || {}).forEach(function (k) { if (k.toLowerCase() === name.toLowerCase()) found = headers[k]; });
+  return found;
 }
 
 /** Resolve Google News links to the publisher URL -> [{url} | {error}] (same order). */
@@ -260,9 +322,19 @@ function decodeGn_(calls, links) {
   });
   if (!ready.length) return out;
 
-  var resp = fetchAll_(calls, [{ url: 'https://news.google.com/_/DotsSplashUi/data/batchexecute', method: 'post',
-    contentType: 'application/x-www-form-urlencoded;charset=UTF-8', payload: buildBatchBody_(ready) }])[0];
-  if (!resp.ok) { ready.forEach(function (r) { out[r.i] = { error: 'batchexecute HTTP ' + resp.code }; }); return out; }
+  var resp;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    resp = fetchAll_(calls, [{ url: 'https://news.google.com/_/DotsSplashUi/data/batchexecute', method: 'post',
+      contentType: 'application/x-www-form-urlencoded;charset=UTF-8', payload: buildBatchBody_(ready) }])[0];
+    if (resp.ok || (resp.code !== 429 && resp.code < 500)) break;
+    Utilities.sleep(3000 * (attempt + 1)); // throttled: wait 3 s, then 6 s
+  }
+  if (!resp.ok) {
+    var detail = 'batchexecute HTTP ' + resp.code + ' after ' + attempt + ' retries; retry-after=' + (headerOf_(resp.headers, 'Retry-After') || 'none') +
+      '; body: ' + (resp.text || '').replace(/\s+/g, ' ').slice(0, 160);
+    ready.forEach(function (r) { out[r.i] = { error: detail }; });
+    return out;
+  }
   var map;
   try { map = parseBatchResponse_(resp.text); } catch (e) { ready.forEach(function (r) { out[r.i] = { error: 'parse error: ' + e }; }); return out; }
   ready.forEach(function (r) {
@@ -397,7 +469,7 @@ function summary_(log, calls, total) {
   var p = projection_(log);
   return 'Spike finished in ' + Math.round(total / 1000) + 's using ' + calls + ' URL fetches. ' +
     'Projected full morning run (if run strictly one after another): ' + p.seconds + 's = about ' + p.chunks + ' chunk(s) of 5 minutes ' +
-    '(feeds ' + p.parts.feeds + 's, decode ' + p.parts.decode + 's, pages ' + p.parts.pages + 's, gemini ' + p.parts.gemini + 's).';
+    '(feeds ' + p.parts.feeds + 's, decode ' + p.parts.decode + 's, pages ' + p.parts.pages + 's, llm ' + p.parts.llm + 's).';
 }
 
 function writeLog_(log, calls, total) {
