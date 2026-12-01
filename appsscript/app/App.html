@@ -11,6 +11,8 @@
     ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/library', 'Topic library'], ['#/reports', 'Reports (phase 3)', true],
   ];
   var boot = null; // result of api_bootstrap
+  var running = false; // an update run is being driven from this page
+  var poller = null;
   var token = 0; // drops answers that arrive after the user already moved on
 
   var $ = function (id) { return document.getElementById(id); };
@@ -224,6 +226,82 @@
     return Promise.resolve();
   }
 
+  // ------------------------------------------------------------ update run
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function renderRun(st) {
+    var panel = $('runPanel');
+    if (!st || st.status === 'none') { panel.hidden = true; return; }
+    var c = st.counters || {};
+    var active = st.status === 'running';
+    panel.hidden = false;
+    panel.className = 'runbar' + (st.status === 'done' ? ' ok' : (st.status === 'failed' || st.status === 'cancelled') ? ' bad' : '');
+    var title = active ? esc(st.label || 'Updating') : st.status === 'done' ? 'Update finished' : st.status === 'cancelled' ? 'Update cancelled' : 'Update stopped';
+    var detail = active
+      ? 'Feeds ' + (c.sources || 0) + ' · found ' + (c.found || 0) + ' · to check ' + (st.queue_total || 0) + ' · new ' + (c.inserted || 0) + ' · duplicates ' + (c.duplicates || 0) +
+        (st.analyze_total ? ' · analysed ' + (c.analyzed || 0) + ' of ' + st.analyze_total : '')
+      : esc(st.message || '');
+    panel.innerHTML = '<div class="head"><b>' + title + '</b>' + (active ? '<span class="small">You can close this tab: it carries on in the background within a few minutes.</span>' : '') +
+      '<span class="pct tabular">' + (active ? st.percent + '%' : '') + '</span>' +
+      (active && boot.user.isAdmin ? '<button class="btn secondary" id="cancelRun">Cancel</button>' : '') +
+      (active && st.stale && !running ? '<button class="btn" id="resumeRun">Resume</button>' : '') +
+      (!active ? '<button class="btn secondary" id="dismissRun">Dismiss</button>' : '') + '</div>' +
+      (active ? '<div class="bar"><i style="width:' + st.percent + '%"></i></div>' : '') +
+      '<div class="detail">' + detail + '</div>';
+    if ($('cancelRun')) $('cancelRun').onclick = function () { if (confirm('Cancel this update? Articles already collected are kept.')) rpc('api_cancelRun', st.run_id).then(renderRun).catch(showRunError); };
+    if ($('resumeRun')) $('resumeRun').onclick = function () { drive(st.run_id); };
+    if ($('dismissRun')) $('dismissRun').onclick = function () { $('runPanel').hidden = true; };
+    $('updateBtn').disabled = active;
+  }
+
+  function showRunError(e) {
+    var panel = $('runPanel');
+    panel.hidden = false; panel.className = 'runbar bad';
+    panel.innerHTML = '<div class="head"><b>The update could not continue</b></div><div class="detail">' + esc(e.message) + '</div>';
+    $('updateBtn').disabled = false;
+  }
+
+  function startPolling() {
+    if (poller) return;
+    poller = setInterval(function () {
+      rpc('api_runStatus').then(function (st) {
+        if (st.status === 'running') renderRun(st);
+        else if (!running) { stopPolling(); finished(st); }
+      }).catch(function () { /* keep trying */ });
+    }, 3000);
+  }
+  function stopPolling() { clearInterval(poller); poller = null; }
+
+  /** Calls api_runChunk until the run is over; each call works for up to ~4 minutes on the server. */
+  function drive(runId) {
+    if (running) return Promise.resolve();
+    running = true;
+    startPolling();
+    var loop = function () {
+      var t0 = Date.now();
+      return rpc('api_runChunk', runId).then(function (st) {
+        renderRun(st);
+        if (st.status !== 'running') return st;
+        return wait(Date.now() - t0 < 2000 ? 3000 : 0).then(loop); // returned fast: another chunk is busy, do not spin
+      });
+    };
+    return loop().then(function (st) { running = false; stopPolling(); finished(st); })
+      .catch(function (e) { running = false; stopPolling(); showRunError(e); });
+  }
+
+  function finished(st) {
+    renderRun(st);
+    return rpc('api_bootstrap').then(function (b) { boot = b; showStatus(); render(); });
+  }
+
+  function startUpdate() {
+    if (running) return;
+    if (!confirm('Update now?\n\nThis collects new articles from the media feeds and analyses them with Claude. It usually takes a few minutes. You can keep this tab open to follow progress.')) return;
+    $('updateBtn').disabled = true;
+    rpc('api_startUpdate').then(function (st) { renderRun(st); return drive(st.run_id); }).catch(showRunError);
+  }
+
   // ------------------------------------------------------------ shell
 
   var TITLES = { home: 'Home', feed: 'Latest feed', library: 'Topic library', reports: 'Reports' };
@@ -244,15 +322,24 @@
     p.catch(function (e) { if (my === token) $('view').innerHTML = '<div class="error">Something went wrong: ' + esc(e.message) + '</div>'; });
   }
 
+  function showStatus() {
+    var m = boot.meta;
+    $('status').textContent = m.article_count + ' articles · data up to ' + fmtDay(m.data_until) +
+      (m.last_update_at ? ' · last updated ' + fmtDate(m.last_update_at) : ' · not updated yet');
+  }
+
   function start() {
     $('userEmail').textContent = BOOT.email;
     $('userRole').textContent = BOOT.isAdmin ? 'Admin' : 'Operator';
     rpc('api_bootstrap').then(function (b) {
       boot = b;
-      $('status').textContent = b.meta.article_count + ' articles · data up to ' + fmtDay(b.meta.data_until) +
-        (b.meta.last_update_at ? ' · last updated ' + fmtDate(b.meta.last_update_at) : ' · not updated yet');
+      showStatus();
+      $('updateBtn').onclick = startUpdate;
       window.addEventListener('hashchange', render);
       render();
+      rpc('api_runStatus').then(function (st) { // a run may already be going (started earlier, or continued by the backup trigger)
+        if (st.status === 'running') { renderRun(st); startPolling(); }
+      }).catch(function () {});
     }).catch(function (e) { $('view').innerHTML = '<div class="error">Could not load: ' + esc(e.message) + '</div>'; });
   }
 

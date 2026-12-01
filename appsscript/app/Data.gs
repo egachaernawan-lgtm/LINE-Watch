@@ -96,3 +96,68 @@ function loadData_() {
     settings: toSettings_(readTab_('settings')),
   };
 }
+
+// ---------------------------------------------------------------- raw access for the update job
+
+function sheetOrThrow_(name) {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  if (!sh) throw new Error('The "' + name + '" tab is missing. Run setup() from the Apps Script editor.');
+  return sh;
+}
+
+/** {sheet, header, rows}: rows[i] is sheet row i + 2 as text cells (blank rows included, so indexes map to rows). */
+function readTabRaw_(name) {
+  var sh = sheetOrThrow_(name);
+  var values = sh.getDataRange().getValues();
+  return { sheet: sh, header: values[0].map(cellText_), rows: values.slice(1).map(function (r) { return r.map(cellText_); }) };
+}
+
+function colMap_(header) {
+  var m = {};
+  header.forEach(function (h, i) { if (h) m[h] = i; });
+  return m;
+}
+
+function isBlankRow_(row) { return row.every(function (c) { return c === ''; }); }
+
+/** Appends rows (arrays in column order) below the last row as plain text; grows the sheet when needed. */
+function appendRows_(name, rows) {
+  if (!rows.length) return;
+  var sh = sheetOrThrow_(name);
+  var cols = TAB_COLUMNS[name].length;
+  var start = sh.getLastRow() + 1;
+  var need = start + rows.length - 1;
+  if (need > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), need - sh.getMaxRows());
+  var range = sh.getRange(start, 1, rows.length, cols);
+  range.setNumberFormat('@');
+  range.setValues(rows);
+}
+
+/** rowsByNumber: {sheetRowNumber: array of cells}. Consecutive rows are written in one call. */
+function writeRows_(name, rowsByNumber) {
+  var sh = sheetOrThrow_(name);
+  var cols = TAB_COLUMNS[name].length;
+  var numbers = Object.keys(rowsByNumber).map(Number).sort(function (a, b) { return a - b; });
+  var i = 0;
+  while (i < numbers.length) {
+    var j = i;
+    while (j + 1 < numbers.length && numbers[j + 1] === numbers[j] + 1) j++;
+    sh.getRange(numbers[i], 1, j - i + 1, cols).setValues(numbers.slice(i, j + 1).map(function (n) { return rowsByNumber[n]; }));
+    i = j + 1;
+  }
+}
+
+/** Deletes every data row of a tab (keeps the header). */
+function clearTab_(name) {
+  var sh = sheetOrThrow_(name);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, TAB_COLUMNS[name].length).clearContent();
+}
+
+function setSetting_(key, value) {
+  var tab = readTabRaw_('settings');
+  var text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  for (var i = 0; i < tab.rows.length; i++) {
+    if (tab.rows[i][0] === key) { tab.sheet.getRange(i + 2, 2).setValue(text); return; }
+  }
+  appendRows_('settings', [[key, text]]);
+}

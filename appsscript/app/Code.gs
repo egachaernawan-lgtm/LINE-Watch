@@ -4,7 +4,7 @@
  * Every api_* function starts with requireUser_(): the page is open to the company domain, the data is not.
  */
 
-var APP_VERSION = 'phase 1';
+var APP_VERSION = 'phase 2';
 
 function doGet() {
   var user = currentUser_();
@@ -65,4 +65,30 @@ function api_library() {
   requireUser_();
   var data = loadData_();
   return libraryView_(data.topics, data.keywords, data.prepared, data.settings.prominent_media);
+}
+
+// ---------------------------------------------------------------- Update job (see Pipeline.gs)
+
+/** Starts an update run, or returns the one already in progress. Any allow-listed operator may start one. */
+function api_startUpdate() {
+  var user = requireUser_();
+  return startUpdate_(user.email);
+}
+
+/** Works on the run for up to about 4 minutes and returns its status. The page calls this until the run is done. */
+function api_runChunk(runId) {
+  requireUser_();
+  return runChunk_(String(runId || ''));
+}
+
+/** Progress of the active run, or the last finished one. Read-only, so it is safe to poll while a chunk runs. */
+function api_runStatus() {
+  requireUser_();
+  return currentRunStatus_();
+}
+
+function api_cancelRun(runId) {
+  var user = requireUser_();
+  if (!user.isAdmin) throw new Error('Only admins can cancel a run');
+  return cancelRun_(String(runId || ''));
 }

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
+const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Classify.gs", "Prompts.gs", "Llm.gs", "Pipeline.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
 
 class FakeRange {
   constructor(sheet, r, c, nr, nc) { Object.assign(this, { sheet, r, c, nr, nc }); }
@@ -19,6 +19,8 @@ class FakeRange {
     for (let i = 0; i < this.nr; i++) { const row = []; for (let j = 0; j < this.nc; j++) row.push(this.sheet.get(this.r + i, this.c + j)); out.push(row); }
     return out;
   }
+  setValue(v) { this.sheet.set(this.r, this.c, v); return this; }
+  clearContent() { for (let i = 0; i < this.nr; i++) for (let j = 0; j < this.nc; j++) this.sheet.set(this.r + i, this.c + j, ""); return this; }
   setNumberFormat() { return this; }
   setFontWeight() { return this; }
   setBackground() { return this; }
@@ -28,12 +30,13 @@ export class FakeSheet {
   constructor(name) { this.name = name; this.grid = []; this.cols = 1; }
   get(r, c) { return (this.grid[r - 1] || [])[c - 1] ?? ""; }
   set(r, c, v) { (this.grid[r - 1] ||= [])[c - 1] = v; this.cols = Math.max(this.cols, c); }
-  getDataRange() { return new FakeRange(this, 1, 1, Math.max(1, this.grid.length), this.cols); }
+  getDataRange() { return new FakeRange(this, 1, 1, Math.max(1, this.getLastRow()), this.cols); }
   getRange(r, c, nr = 1, nc = 1) { return new FakeRange(this, r, c, nr, nc); }
-  getLastRow() { return this.grid.filter((row) => row && row.some((v) => v !== "")).length; }
+  getLastRow() { for (let r = this.grid.length; r >= 1; r--) if ((this.grid[r - 1] || []).some((v) => v !== "" && v != null)) return r; return 0; }
   getMaxRows() { return Math.max(1000, this.grid.length); }
   getMaxColumns() { return Math.max(26, this.cols); }
   insertColumnsAfter() {}
+  insertRowsAfter() {}
   setFrozenRows() {}
 }
 
@@ -49,10 +52,27 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
     insertSheet: (n) => { const s = new FakeSheet(n); sheets.set(n, s); return s; },
     toast: (m) => toasts.push(m),
   };
-  const state = { email };
+  const state = { email, http: () => { throw new Error("no http handler set"); } };
+  const requests = [];
+  const triggers = [];
+  const lock = { held: false };
+  const sleeps = [];
+  const respond = (req) => {
+    requests.push(req);
+    const r = state.http(req);
+    return { getResponseCode: () => r.code ?? 200, getContentText: () => r.text ?? "", getHeaders: () => ({}) };
+  };
   const ctx = vm.createContext({
     console, JSON, Date, Math, Number, String, Object, Array, RegExp, Error, isNaN, Promise,
     Logger: { log: () => {} },
+    Utilities: { sleep: (ms) => sleeps.push(ms) },
+    UrlFetchApp: { fetchAll: (reqs) => reqs.map(respond), fetch: (url, opts) => respond({ url, ...opts }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => { if (lock.held) return false; lock.held = true; return true; }, releaseLock: () => { lock.held = false; } }) },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.slice(),
+      deleteTrigger: (t) => { const i = triggers.indexOf(t); if (i >= 0) triggers.splice(i, 1); },
+      newTrigger: (fn) => ({ timeBased: () => ({ after: (ms) => ({ create: () => { const t = { getHandlerFunction: () => fn, ms }; triggers.push(t); return t; } }) }) }),
+    },
     SpreadsheetApp: { getActiveSpreadsheet: () => ss },
     Session: { getActiveUser: () => ({ getEmail: () => state.email }), getEffectiveUser: () => ({ getEmail: () => owner }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
@@ -70,7 +90,7 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
     },
   });
   for (const f of GS_FILES) vm.runInContext(readFileSync(join(APP_DIR, f), "utf8"), ctx, { filename: f });
-  return { ctx, sheets, props, toasts, setUser: (e) => { state.email = e; }, call: (fn, ...args) => { const r = ctx[fn](...args); return r && typeof r.getContent === "function" ? r : clone(r); } };
+  return { ctx, sheets, props, toasts, requests, triggers, lock, sleeps, setHttp: (fn) => { state.http = fn; }, setUser: (e) => { state.email = e; }, call: (fn, ...args) => { const r = ctx[fn](...args); return r && typeof r.getContent === "function" ? r : clone(r); } };
 }
 
 /** App with setup() and seedArticles() already run, like a freshly installed Sheet. */

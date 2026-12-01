@@ -4,9 +4,15 @@
 //   DEV_EMAIL=stranger@example.com node ...           (see the no-access page)
 import http from "node:http";
 import { installedApp } from "./harness.mjs";
+import { useFixtures } from "./fixtures.mjs";
 
 const port = Number(process.env.PORT) || 3200;
 const app = installedApp({ email: process.env.DEV_EMAIL || "bambang.ramdhan@linecorp.com" });
+// The Update button runs against canned feeds and a fake Claude (no network, no key needed).
+app.props.ANTHROPIC_API_KEY = "dev-key";
+useFixtures(app);
+app.ctx.CHUNK_BUDGET_MS = 0; // one step per chunk, so the progress bar moves
+const STEP_DELAY_MS = Number(process.env.STEP_DELAY_MS ?? 1500);
 
 const SHIM = `<script>
 window.google = { script: { get run() {
@@ -28,12 +34,14 @@ http.createServer((req, res) => {
     req.on("end", () => {
       const { fn, args } = JSON.parse(body);
       res.setHeader("content-type", "application/json");
-      try {
-        if (!/^api_\w+$/.test(fn)) throw new Error("not callable from the page");
-        res.end(JSON.stringify({ result: app.call(fn, ...args) ?? null }));
-      } catch (e) {
-        res.end(JSON.stringify({ error: e.message }));
-      }
+      setTimeout(() => {
+        try {
+          if (!/^api_\w+$/.test(fn)) throw new Error("not callable from the page");
+          res.end(JSON.stringify({ result: app.call(fn, ...args) ?? null }));
+        } catch (e) {
+          res.end(JSON.stringify({ error: e.message }));
+        }
+      }, fn === "api_runChunk" ? STEP_DELAY_MS : 0);
     });
     return;
   }

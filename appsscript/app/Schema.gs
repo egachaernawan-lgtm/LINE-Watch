@@ -8,12 +8,16 @@
 var TAB_COLUMNS = {
   articles: ['id', 'url', 'headline', 'media_name', 'published_at', 'collected_at', 'category', 'topic', 'company',
     'keyword_trigger', 'is_relevant', 'analysis_status', 'analysis_basis', 'sentiment', 'importance', 'business_impact',
-    'recommended_action', 'summary', 'duplicate_count', 'source_kind', 'url_hash', 'headline_en', 'summary_en', 'body'],
+    'recommended_action', 'summary', 'duplicate_count', 'source_kind', 'url_hash', 'headline_en', 'summary_en', 'body', 'analysis_attempts'],
   sources: ['media_name', 'kind', 'feed_url', 'media_type', 'is_active', 'last_polled_at', 'last_error'],
   keywords: ['term', 'category', 'company', 'aliases', 'case_sensitive', 'scope', 'topic', 'is_active'],
   topics: ['key', 'group', 'name', 'category', 'description', 'group_description', 'report_cap', 'judged', 'sort_order', 'is_active'],
-  runs: ['run_id', 'started_at', 'finished_at', 'status', 'started_by', 'stats'],
+  runs: ['run_id', 'started_at', 'finished_at', 'status', 'started_by', 'stats', 'state', 'message'],
   settings: ['key', 'value'],
+  // work area of an update run: items found in the feeds that still need their page read and keyword check
+  queue: ['key', 'source', 'source_kind', 'url', 'title', 'snippet', 'content', 'published_at', 'publisher', 'publisher_url', 'status'],
+  // items already looked at that did not match any keyword, so tomorrow's run does not fetch them again
+  seen: ['key', 'seen_at'],
 };
 
 /** Default operators (the PRD's starting allow-list). Only written when the property is not set yet. */
