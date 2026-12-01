@@ -110,3 +110,45 @@ function refineTopic_(article, chosenKey, topicsByKey) {
   var current = topicsByKey[article.topic || ''];
   return (!current || current.name === 'General' || chosen.judged) ? chosen.key : article.topic;
 }
+
+// ---------------------------------------------------------------- English headlines for the report
+
+var TRANSLATE_RULES =
+  'You translate Indonesian news headlines and summaries into clear, neutral English for the global comms team of LINE.\n' +
+  'Keep names, brands and numbers exactly as written. Do not add facts. Echo each item\'s id.\n' +
+  'headline_en: one line. summary_en: keep it to the same length as the source (one to three sentences); empty string if the item has no summary.\n';
+
+function translateSchema_() {
+  return {
+    type: 'object', additionalProperties: false, required: ['results'],
+    properties: { results: { type: 'array', items: {
+      type: 'object', additionalProperties: false, required: ['id', 'headline_en', 'summary_en'],
+      properties: { id: { type: 'integer' }, headline_en: { type: 'string' }, summary_en: { type: 'string' } } } } },
+  };
+}
+
+/** items: {id, media, headline, summary} */
+function translateBody_(items, model, effort) {
+  var text = items.map(function (i) {
+    return '=== ITEM id=' + i.id + ' ===\nMedia: ' + i.media + '\nHeadline: ' + i.headline + '\nSummary: ' + (i.summary || '(none)');
+  }).join('\n\n') + '\n\nReturn exactly one result for every item above, using its id.';
+  return {
+    model: model, max_tokens: 4096, system: TRANSLATE_RULES,
+    messages: [{ role: 'user', content: text }],
+    output_config: { effort: effort, format: { type: 'json_schema', schema: translateSchema_() } },
+  };
+}
+
+/** Messages API answer -> {results: {id: {headline_en, summary_en}}} or {error: {kind, message}} */
+function parseTranslation_(msg, wantedIds) {
+  if (!msg || msg.stop_reason === 'refusal') return { error: { kind: 'refusal', message: 'Claude declined this batch' } };
+  if (msg.stop_reason === 'max_tokens') return { error: { kind: 'truncated', message: 'Claude ran out of output space' } };
+  var text = (msg.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  var parsed;
+  try { parsed = JSON.parse(text); } catch (e) { return { error: { kind: 'bad_output', message: 'The answer was not valid JSON' } }; }
+  var out = {};
+  (parsed.results || []).forEach(function (r) {
+    if (wantedIds.indexOf(r.id) >= 0 && String(r.headline_en || '').trim()) out[r.id] = { headline_en: String(r.headline_en).trim(), summary_en: String(r.summary_en || '').trim() };
+  });
+  return { results: out };
+}

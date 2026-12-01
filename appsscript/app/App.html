@@ -8,7 +8,7 @@
   var PERIODS = [['1', '24 hours'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All time']];
   var NAV = [
     ['#/home', 'Home'], ['#/feed', 'Latest feed'], ['#/coverage/LINE', 'LINE coverage'], ['#/coverage/COMPETITOR', 'Competitors'],
-    ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/library', 'Topic library'], ['#/reports', 'Reports (phase 3)', true],
+    ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/library', 'Topic library'], ['#/reports', 'Reports'],
   ];
   var boot = null; // result of api_bootstrap
   var running = false; // an update run is being driven from this page
@@ -231,9 +231,42 @@
     });
   }
 
-  function viewReports(my) {
-    $('view').innerHTML = '<div class="card empty"><b>Reports</b><p>The Global Daily Monitoring report (PDF, Excel, CSV, HTML) arrives in phase 3.</p></div>';
-    return Promise.resolve();
+  var FORMATS = [['pdf', 'PDF'], ['xlsx', 'Excel'], ['csv', 'CSV'], ['html', 'HTML']];
+
+  function viewReports(my, h) {
+    var day = h.query.day || boot.meta.report_day;
+    var dayInput = '<input type="date" id="r_day" value="' + esc(day) + '" aria-label="Report date">';
+    $('view').innerHTML = '<div class="card controls">' + dayInput + '<span class="small">Covers the 24 hours before 08:00 WIB on this date.</span></div><div class="empty">Preparing the report and English headlines…</div>';
+    $('r_day').onchange = function (e) { if (e.target.value) updateQuery({ day: e.target.value }); };
+    return rpc('api_reportPreview', day).then(function (r) {
+      if (my !== token) return;
+      var notice = r.translated_all ? '' : '<div class="card pad" style="background:var(--orange-tint)"><b>Some headlines are still in Indonesian.</b> ' + esc((r.translation_error || '').replace(/\.?$/, '.')) + ' Reload the page to retry, or download as is.</div>';
+      var empty = r.shown === 0
+        ? '<div class="card empty"><b>No analysed coverage in this window</b><p>' + (day !== boot.meta.report_day ? '<a href="' + esc(buildHash(['reports'], { day: boot.meta.report_day })) + '">Go to the latest day with coverage (' + esc(boot.meta.report_day) + ')</a>' : 'Run Update first, then reload.') + '</p></div>' : '';
+      $('view').innerHTML = '<div class="card controls">' + dayInput + '<span class="small">Covers the 24 hours before 08:00 WIB on this date.</span><span style="margin-left:auto" class="row">' +
+        FORMATS.map(function (f) { return '<button class="btn secondary" data-fmt="' + f[0] + '"' + (r.shown ? '' : ' disabled') + '>Download ' + f[1] + '</button>'; }).join('') + '</span></div>' +
+        '<div class="muted"><b style="color:var(--g900)">' + r.shown + '</b> rows shown of ' + r.total + ' analysed articles · ' +
+        ['LINE', 'COMPETITOR', 'INDUSTRY', 'GOVERNMENT'].map(function (k) { return esc(CATEGORY[k]) + ' ' + (r.counts[k] || 0); }).join(' · ') + '</div>' +
+        notice + empty + (r.shown ? '<div class="card pad report">' + r.html + '</div>' : '');
+      $('r_day').onchange = function (e) { if (e.target.value) updateQuery({ day: e.target.value }); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-fmt]'), function (b) {
+        b.onclick = function () { download(r.day, b.getAttribute('data-fmt'), b); };
+      });
+    });
+  }
+
+  function download(day, format, button) {
+    var label = button.textContent;
+    button.disabled = true; button.textContent = 'Preparing…';
+    rpc('api_reportFile', day, format).then(function (f) {
+      var bin = atob(f.base64), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+      var a = document.createElement('a');
+      a.href = url; a.download = f.filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    }).catch(function (e) { alert('Could not prepare the file: ' + e.message); })
+      .then(function () { button.disabled = false; button.textContent = label; });
   }
 
   // ------------------------------------------------------------ update run
@@ -328,7 +361,7 @@
     $('title').textContent = area === 'coverage' ? (CATEGORY[category] || 'Coverage') + ' coverage' : (TITLES[area] || 'Home');
     $('view').innerHTML = '<div class="empty">Loading…</div>';
     var p = area === 'feed' ? viewFeed(my, h, '') : area === 'coverage' ? viewFeed(my, h, CATEGORY[category] ? category : '')
-      : area === 'library' ? viewLibrary(my, h) : area === 'reports' ? viewReports(my) : viewHome(my, h);
+      : area === 'library' ? viewLibrary(my, h) : area === 'reports' ? viewReports(my, h) : viewHome(my, h);
     p.catch(function (e) { if (my === token) $('view').innerHTML = '<div class="error">Something went wrong: ' + esc(e.message) + '</div>'; });
   }
 

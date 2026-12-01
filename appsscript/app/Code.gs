@@ -4,7 +4,7 @@
  * Every api_* function starts with requireUser_(): the page is open to the company domain, the data is not.
  */
 
-var APP_VERSION = 'phase 2';
+var APP_VERSION = 'phase 3a';
 
 function doGet() {
   var user = currentUser_();
@@ -47,6 +47,7 @@ function api_bootstrap() {
       data_until: data.prepared.list.length ? new Date(data.prepared.anchor).toISOString() : null,
       article_count: data.prepared.list.length,
       last_update_at: data.settings.last_update_at || null,
+      report_day: data.prepared.list.length ? reportDayOf_(data.prepared.anchor) : reportDayOf_(Date.now()),
     },
   };
 }
@@ -91,4 +92,24 @@ function api_cancelRun(runId) {
   var user = requireUser_();
   if (!user.isAdmin) throw new Error('Only admins can cancel a run');
   return cancelRun_(String(runId || ''));
+}
+
+// ---------------------------------------------------------------- Reports (see Report.gs)
+
+/** The report on screen: tables as HTML plus counts. Translates missing headlines to English first. */
+function api_reportPreview(day) {
+  requireUser_();
+  var r = dailyReport_(String(day || ''), true);
+  return {
+    day: r.day, label: r.label, html: reportBodyHtml_(r), counts: r.counts, total: r.total, shown: reportShown_Count_(r),
+    translated_all: r.translated_all, translation_error: r.translation_error, window: r.window,
+  };
+}
+
+function reportShown_Count_(r) { return r.sections.reduce(function (n, s) { return n + s.rows.length; }, 0); }
+
+/** A download: {filename, mime, base64}. format: csv | html | xlsx | pdf */
+function api_reportFile(day, format) {
+  requireUser_();
+  return reportFile_(dailyReport_(String(day || ''), true), String(format || ''));
 }

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Classify.gs", "Prompts.gs", "Llm.gs", "Pipeline.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
+const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Classify.gs", "Prompts.gs", "Llm.gs", "Pipeline.gs", "Report.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
 
 class FakeRange {
   constructor(sheet, r, c, nr, nc) { Object.assign(this, { sheet, r, c, nr, nc }); }
@@ -65,7 +65,13 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
   const ctx = vm.createContext({
     console, JSON, Date, Math, Number, String, Object, Array, RegExp, Error, isNaN, Promise,
     Logger: { log: () => {} },
-    Utilities: { sleep: (ms) => sleeps.push(ms) },
+    Utilities: {
+      sleep: (ms) => sleeps.push(ms),
+      Charset: { UTF_8: "UTF-8" },
+      base64Encode: (x) => Buffer.from(x).toString("base64"),
+      newBlob: (content, type, name) => ({ content, type, name, getBytes: () => Buffer.from(content) }),
+      zip: (blobs) => ({ blobs, getBytes: () => Buffer.from(JSON.stringify(blobs.map((b) => b.name))) }),
+    },
     UrlFetchApp: { fetchAll: (reqs) => reqs.map(respond), fetch: (url, opts) => respond({ url, ...opts }) },
     LockService: { getScriptLock: () => ({ tryLock: () => { if (lock.held) return false; lock.held = true; return true; }, releaseLock: () => { lock.held = false; } }) },
     ScriptApp: {
@@ -79,7 +85,7 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
     HtmlService: {
       XFrameOptionsMode: { ALLOWALL: "ALLOWALL" },
       createHtmlOutputFromFile: (name) => ({ getContent: () => readFileSync(join(APP_DIR, `${name}.html`), "utf8") }),
-      createHtmlOutput: (html) => ({ html, setTitle() { return this; }, getContent() { return this.html; } }),
+      createHtmlOutput: (html) => ({ html, setTitle() { return this; }, getContent() { return this.html; }, getBlob() { return { getAs: () => ({ getBytes: () => Buffer.from(html) }) }; } }),
       createTemplateFromFile: (name) => ({
         evaluate() {
           let html = readFileSync(join(APP_DIR, `${name}.html`), "utf8");

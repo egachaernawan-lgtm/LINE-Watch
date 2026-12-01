@@ -50,6 +50,7 @@ function toArticle_(o) {
     sentiment: o.sentiment, importance: o.importance, business_impact: o.business_impact,
     recommended_action: o.recommended_action, summary: parseJsonList_(o.summary),
     duplicate_count: parseNumber_(o.duplicate_count, 0), source_kind: o.source_kind || 'rss',
+    headline_en: o.headline_en || '', summary_en: o.summary_en || '',
   };
 }
 

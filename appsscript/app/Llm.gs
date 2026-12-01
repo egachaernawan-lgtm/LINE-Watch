@@ -60,3 +60,42 @@ function analyzeBatches_(batches, system) {
   }
   return out;
 }
+
+/** batches of {id, media, headline, summary}. One {results} or {error} per batch, same order. Rate limits are retried once. */
+function translateBatches_(batches) {
+  var cfg = llmConfig_();
+  if (!cfg.key) throw new Error('ANTHROPIC_API_KEY is not set (Project Settings > Script properties)');
+  var request = function (b) {
+    return {
+      url: 'https://api.anthropic.com/v1/messages', method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'x-api-key': cfg.key, 'anthropic-version': '2023-06-01' },
+      payload: JSON.stringify(translateBody_(b, cfg.model, cfg.effort)),
+    };
+  };
+  var read = function (resp, b) {
+    var code = resp.getResponseCode();
+    var text = resp.getContentText();
+    if (code !== 200) {
+      var msg = text;
+      try { msg = JSON.parse(text).error.message; } catch (e) { /* raw */ }
+      return { error: { kind: claudeErrorKind_(code, text), message: 'HTTP ' + code + ': ' + String(msg).slice(0, 200) } };
+    }
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (e) { return { error: { kind: 'bad_output', message: 'Unreadable API answer' } }; }
+    return parseTranslation_(parsed, b.map(function (i) { return i.id; }));
+  };
+  var out = batches.map(function () { return null; });
+  var todo = batches.map(function (_, i) { return i; });
+  for (var attempt = 0; attempt <= 1 && todo.length; attempt++) {
+    if (attempt > 0) Utilities.sleep(2500);
+    var responses = UrlFetchApp.fetchAll(todo.map(function (i) { return request(batches[i]); }));
+    var retry = [];
+    responses.forEach(function (resp, k) {
+      var i = todo[k];
+      var r = read(resp, batches[i]);
+      if (r.error && (r.error.kind === 'rate' || r.error.kind === 'server') && attempt < 1) retry.push(i); else out[i] = r;
+    });
+    todo = retry;
+  }
+  return out;
+}
