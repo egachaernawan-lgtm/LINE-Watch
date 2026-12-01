@@ -1,0 +1,573 @@
+<script>
+(function () {
+  'use strict';
+
+  var BOOT = window.BOOT;
+  var CATEGORY = { LINE: 'LINE', COMPETITOR: 'Competitor', INDUSTRY: 'Industry', GOVERNMENT: 'Government' };
+  var ACTION = { MONITOR: 'Monitor', SHARE_INTERNALLY: 'Share internally', PREPARE_RESPONSE: 'Prepare response', NO_ACTION_REQUIRED: 'No action required' };
+  var PERIODS = [['1', '24 hours'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All time']];
+  var NAV = [
+    ['#/home', 'Home'], ['#/feed', 'Latest feed'], ['#/coverage/LINE', 'LINE coverage'], ['#/coverage/COMPETITOR', 'Competitors'],
+    ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/narratives', 'Narratives'], ['#/alerts', 'Alerts'], ['#/library', 'Topic library'], ['#/reports', 'Reports'],
+  ].concat(BOOT.isAdmin ? [['#/admin', 'Admin']] : []);
+  var boot = null; // result of api_bootstrap
+  var running = false; // an update run is being driven from this page
+  var poller = null;
+  var token = 0; // drops answers that arrive after the user already moved on
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ------------------------------------------------------------ helpers
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(u || '') ? u : '#'; }
+  function titleCase(s) { s = String(s || '').toLowerCase().replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function fmtDate(iso) {
+    var d = new Date(iso);
+    if (!iso || isNaN(d)) return '';
+    return d.toLocaleString('en-GB', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' WIB';
+  }
+  function fmtDay(iso) {
+    var d = new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function rpc(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var run = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(new Error((e && e.message) || String(e))); });
+      run[fn].apply(run, args);
+    });
+  }
+
+  // The page is shown inside Apps Script's sandboxed frame, so the browser address bar is not ours to rely on.
+  // The current view lives in `route`; the URL hash is only mirrored when the browser allows it.
+  var route = location.hash || '#/home';
+
+  function go(hash, replace) {
+    route = hash;
+    try { if (replace) location.replace(hash); else location.hash = hash; } catch (e) { /* the frame may forbid it: the view still changes */ }
+    render();
+  }
+
+  function parseHash() {
+    var raw = route.slice(1);
+    var parts = raw.split('?');
+    var query = {};
+    (parts[1] || '').split('&').forEach(function (kv) {
+      if (!kv) return;
+      var i = kv.indexOf('=');
+      query[decodeURIComponent(kv.slice(0, i < 0 ? kv.length : i))] = i < 0 ? '' : decodeURIComponent(kv.slice(i + 1));
+    });
+    return { path: parts[0].split('/').filter(Boolean), query: query };
+  }
+  function buildHash(path, query) {
+    var qs = Object.keys(query).filter(function (k) { return query[k] !== '' && query[k] != null; })
+      .map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(query[k]); }).join('&');
+    return '#/' + path.join('/') + (qs ? '?' + qs : '');
+  }
+  function updateQuery(updates, keepPage) {
+    var h = parseHash();
+    Object.keys(updates).forEach(function (k) { h.query[k] = updates[k]; });
+    if (!keepPage) delete h.query.page;
+    go(buildHash(h.path, h.query), true);
+  }
+
+  // ------------------------------------------------------------ small components
+
+  function tag(text, tone, dot) { return '<span class="tag ' + (tone || '') + '">' + (dot ? '<i class="dot"></i>' : '') + esc(text) + '</span>'; }
+  function sentimentTag(s) {
+    if (!s) return tag('Analysing', 'outline');
+    return tag(titleCase(s), s === 'POSITIVE' ? 'pos' : s === 'NEGATIVE' ? 'neg' : '', true);
+  }
+
+  function rankList(items, hrefFor, suffix) {
+    if (!items.length) return '<div class="small">No data yet.</div>';
+    var max = Math.max.apply(null, items.map(function (i) { return i.count; }).concat([1]));
+    var total = items.reduce(function (s, i) { return s + i.count; }, 0) || 1;
+    return '<ul class="rank">' + items.map(function (it) {
+      var inner = '<div class="line1"><b>' + esc(it.label) + '</b><span class="tabular muted">' + it.count +
+        (suffix === '%' ? ' · ' + Math.round(100 * it.count / total) + '%' : '') + '</span></div>' +
+        '<div class="bar"><i style="width:' + (100 * it.count / max) + '%"></i></div>';
+      return '<li>' + (hrefFor ? '<a href="' + esc(hrefFor(it.label)) + '" style="color:inherit">' + inner + '</a>' : inner) + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function periodSelect(value, onchangeId) {
+    return '<select id="' + onchangeId + '" aria-label="Period">' + PERIODS.map(function (p) {
+      return '<option value="' + p[0] + '"' + (p[0] === value ? ' selected' : '') + '>' + p[1] + '</option>';
+    }).join('') + '</select>';
+  }
+
+  function articleCard(a) {
+    var topic = a.topic ? tag(a.topic.replace('/', ' · '), 'info') : '';
+    var company = a.company && a.company !== 'LINE' ? tag(a.company, 'outline') : '';
+    var headlineOnly = a.analysis_basis === 'headline' ? tag('Headline-only analysis', 'warn') : '';
+    var imp = a.importance === 'HIGH' ? tag('High importance', 'warn') : '';
+    var summary = (a.summary || []).length ? '<ul>' + a.summary.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul>' : '';
+    var dup = a.duplicate_count > 0 ? ' · ' + a.duplicate_count + ' other outlet' + (a.duplicate_count > 1 ? 's' : '') : '';
+    return '<article class="card article">' +
+      '<div class="row">' + sentimentTag(a.sentiment) + tag(CATEGORY[a.category] || a.category, a.category === 'LINE' ? 'pos' : 'outline') + company + topic + imp + headlineOnly + '</div>' +
+      '<h3><a href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(a.headline) + '</a></h3>' +
+      '<div class="meta"><b>' + esc(a.media_name) + '</b> · ' + esc(fmtDate(a.published_at || a.collected_at)) + esc(dup) + '</div>' + summary +
+      '<div class="foot"><a class="src" href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">Original Source ↗</a>' +
+      '<span class="small">Keyword: ' + esc(a.keyword_trigger) + (a.recommended_action ? ' · ' + esc(ACTION[a.recommended_action] || a.recommended_action) : '') +
+      (a.business_impact ? ' · Impact ' + esc(titleCase(a.business_impact)) : '') + '</span></div>' +
+      '<a class="url" href="' + esc(safeUrl(a.url)) + '" target="_blank" rel="noopener noreferrer">' + esc(a.url) + '</a></article>';
+  }
+
+  // ------------------------------------------------------------ views
+
+  function viewHome(my, h) {
+    var period = h.query.period || '7';
+    return rpc('api_overview', period).then(function (o) {
+      if (my !== token) return;
+      var neg = o.by_sentiment.filter(function (s) { return s.label === 'NEGATIVE'; })[0];
+      var sentTotal = o.by_sentiment.reduce(function (s, i) { return s + i.count; }, 0) || 1;
+      var colors = { POSITIVE: 'var(--green)', NEUTRAL: 'var(--g500)', NEGATIVE: 'var(--red)' };
+      var maxDay = Math.max.apply(null, o.daily.map(function (d) { return d.total; }).concat([1]));
+      var html = '<div class="row">' + periodSelect(period, 'period') + '<span class="small">Counted back from the newest article (' + esc(fmtDay(boot.meta.data_until)) + ').</span></div>' +
+        '<div class="grid4">' +
+        tile('Articles', o.total) + tile('LINE coverage', o.line_total) +
+        '<div class="card tile' + (o.negative_line ? ' alert' : '') + '"><div class="label">Negative about LINE</div><div class="value tabular">' + o.negative_line + '</div></div>' +
+        tile('Headline-only analysis', o.headline_only) + '</div>' +
+        '<div class="grid2">' +
+        '<div class="card pad"><h2>Sentiment</h2>' + (o.by_sentiment.length
+          ? '<div class="sent">' + o.by_sentiment.map(function (s) { return '<i style="width:' + (100 * s.count / sentTotal) + '%;background:' + (colors[s.label] || 'var(--g300)') + '"></i>'; }).join('') + '</div>' +
+            '<div class="legend">' + o.by_sentiment.map(function (s) { return '<span><i style="background:' + (colors[s.label] || 'var(--g300)') + '"></i>' + esc(titleCase(s.label)) + ' ' + s.count + '</span>'; }).join('') + '</div>'
+          : '<div class="small">No analysed articles in this period.</div>') + '</div>' +
+        '<div class="card pad"><h2>Coverage by category</h2>' + rankList(o.by_category.map(function (c) { return { label: CATEGORY[c.label] || c.label, count: c.count }; }), null, '') + '</div>' +
+        '</div>' +
+        '<div class="card pad"><h2>Daily volume</h2>' + (o.daily.length
+          ? '<div class="volume">' + o.daily.map(function (d) {
+              return '<div class="col" title="' + esc(d.day) + ': ' + d.total + ' articles, ' + d.negative + ' negative"><i style="height:' + (130 * (d.total - d.negative) / maxDay) + 'px"></i><i class="neg" style="height:' + (130 * d.negative / maxDay) + 'px"></i></div>';
+            }).join('') + '</div><div class="axis"><span>' + esc(o.daily[0].day) + '</span><span>' + esc(o.daily[o.daily.length - 1].day) + '</span></div>' +
+            '<div class="legend"><span><i style="background:var(--green)"></i>Articles</span><span><i style="background:var(--red)"></i>Negative</span></div>'
+          : '<div class="small">No articles in this period.</div>') + '</div>' +
+        '<div class="grid2"><div class="card pad"><h2>Top media</h2>' + rankList(o.top_media, function (m) { return buildHash(['feed'], { media: m, period: period }); }, '') + '</div>' +
+        '<div class="card pad"><h2>Share of voice</h2>' + rankList(o.share_of_voice, function (c) { return buildHash(['feed'], { company: c, period: period }); }, '%') + '</div></div>' +
+        '<div class="card pad"><h2>Latest LINE coverage</h2>' + (o.latest_line.length
+          ? '<div style="display:grid;gap:12px">' + o.latest_line.map(articleCard).join('') + '</div>'
+          : '<div class="muted">No LINE coverage in this period, so no alert is needed.</div>') + '</div>';
+      $('view').innerHTML = html;
+      $('period').onchange = function (e) { updateQuery({ period: e.target.value }); };
+    });
+  }
+  function tile(label, value) { return '<div class="card tile"><div class="label">' + esc(label) + '</div><div class="value tabular">' + value + '</div></div>'; }
+
+  function viewFeed(my, h, fixedCategory) {
+    var q = h.query;
+    var params = {
+      category: fixedCategory || q.category || '', sentiment: q.sentiment || '', importance: q.importance || '', media: q.media || '',
+      company: q.company || '', topic: q.topic || '', narrative: q.narrative || '', q: q.q || '', period: q.period || '7', page: Number(q.page) || 1, page_size: 20,
+    };
+    return rpc('api_articles', params).then(function (r) {
+      if (my !== token) return;
+      var sel = function (id, label, value, options) {
+        return '<select id="' + id + '" aria-label="' + label + '"><option value="">' + label + '</option>' + options.map(function (o) {
+          return '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>';
+      };
+      var active = [['q', q.q && '“' + q.q + '”'], ['sentiment', q.sentiment && q.sentiment.toLowerCase()], ['importance', q.importance && q.importance.toLowerCase() + ' importance'],
+        ['media', q.media], ['company', q.company], ['topic', q.topic && q.topic.replace('/', ' · ')], ['narrative', q.narrative && 'Narrative: ' + (r.narrative_name || 'unknown')]].filter(function (x) { return x[1]; });
+      var pages = Math.max(1, Math.ceil(r.total / r.page_size));
+      var html = '<div class="card controls">' +
+        (fixedCategory ? '' : sel('f_category', 'Category', params.category, Object.keys(CATEGORY).map(function (k) { return [k, CATEGORY[k]]; }))) +
+        sel('f_sentiment', 'Sentiment', params.sentiment, [['POSITIVE', 'Positive'], ['NEUTRAL', 'Neutral'], ['NEGATIVE', 'Negative']]) +
+        sel('f_importance', 'Importance', params.importance, [['HIGH', 'High'], ['MEDIUM', 'Medium'], ['LOW', 'Low']]) +
+        sel('f_media', 'Media', params.media, boot.media.map(function (m) { return [m, m]; })) +
+        periodSelect(params.period, 'f_period') +
+        '<input type="search" id="f_q" placeholder="Search headlines and summaries" value="' + esc(params.q) + '" aria-label="Search">' +
+        active.map(function (a) { return '<button class="chip" data-clear="' + a[0] + '">' + esc(a[1]) + ' ✕</button>'; }).join('') + '</div>' +
+        (r.total === 0 && fixedCategory === 'LINE' && !active.length
+          ? '<div class="card pad" style="text-align:center"><b>No LINE coverage in this period</b><p class="muted">The monitor found nothing about LINE here, so no alert is needed. Competitor, industry and government coverage is on the other pages.</p></div>' : '') +
+        '<div class="muted"><b style="color:var(--g900)">' + r.total + '</b> articles · newest first</div>' +
+        (r.items.length ? r.items.map(articleCard).join('') : '<div class="card empty">No articles match these filters.</div>') +
+        (pages > 1 ? '<div class="pager"><button class="btn secondary" id="prev"' + (r.page <= 1 ? ' disabled' : '') + '>Previous</button><span class="small tabular">Page ' + r.page + ' of ' + pages + '</span><button class="btn secondary" id="next"' + (r.page >= pages ? ' disabled' : '') + '>Next</button></div>' : '');
+      $('view').innerHTML = html;
+      var bind = function (id, key) { var el = $(id); if (el) el.onchange = function (e) { var u = {}; u[key] = e.target.value; updateQuery(u); }; };
+      bind('f_category', 'category'); bind('f_sentiment', 'sentiment'); bind('f_importance', 'importance'); bind('f_media', 'media'); bind('f_period', 'period');
+      $('f_q').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-clear]'), function (b) { b.onclick = function () { var u = {}; u[b.getAttribute('data-clear')] = ''; updateQuery(u); }; });
+      if ($('prev')) $('prev').onclick = function () { updateQuery({ page: String(r.page - 1) }, true); };
+      if ($('next')) $('next').onclick = function () { updateQuery({ page: String(r.page + 1) }, true); };
+    });
+  }
+
+  function viewLibrary(my, h) {
+    return rpc('api_library').then(function (lib) {
+      if (my !== token) return;
+      var query = (h.query.q || '').toLowerCase();
+      var matches = function (t) {
+        if (!query) return true;
+        return [t.key, t.description].concat(t.keywords.reduce(function (a, k) { return a.concat([k.term], k.aliases); }, [])).join(' ').toLowerCase().indexOf(query) >= 0;
+      };
+      var groups = lib.groups.map(function (g) {
+        var topics = g.topics.filter(matches);
+        if (!topics.length) return '';
+        return '<section class="card group"><header><h2>' + esc(g.name) + '</h2>' + (g.description ? '<div class="muted">' + esc(g.description) + '</div>' : '') + '</header>' +
+          topics.map(function (t) {
+            return '<div class="topic"><div class="row"><h3>' + esc(t.name) + '</h3>' + tag(CATEGORY[t.category] || t.category, t.category === 'LINE' ? 'pos' : 'outline') +
+              (t.judged ? tag('Picked by AI from the article', 'info') : '') + (t.report_cap !== null ? tag('Report: max ' + t.report_cap + ' per day', 'outline') : '') +
+              '<span class="muted" style="margin-left:auto"><b class="tabular" style="color:var(--g900)">' + t.articles_30d + '</b> in 30 days · <span class="tabular">' + t.articles_total + '</span> total</span></div>' +
+              (t.description ? '<div class="muted" style="margin-top:4px">' + esc(t.description) + '</div>' : '') +
+              (t.keywords.length
+                ? '<ul class="kw">' + t.keywords.map(function (k) {
+                    var tip = [k.aliases.length ? 'Also matches: ' + k.aliases.join(', ') : '', k.scope === 'lead' ? 'Counts only in the headline or first paragraph' : 'Counts anywhere in the article', k.case_sensitive ? 'Exact capitalisation' : ''].filter(Boolean).join(' · ');
+                    return '<li title="' + esc(tip) + '">' + esc(k.term) + (k.aliases.length ? ' <span>+' + k.aliases.length + '</span>' : '') + '</li>'; }).join('') + '</ul>'
+                : '<div class="small" style="margin-top:12px">' + (t.judged ? 'No search term: the AI assigns this topic while reading.' : 'No search terms yet.') + '</div>') +
+              (t.articles_total ? '<div style="margin-top:12px"><a class="src" href="' + esc(buildHash(['feed'], { topic: t.key, period: 'all' })) + '">View articles</a></div>' : '') + '</div>';
+          }).join('') + '</section>';
+      }).join('');
+      $('view').innerHTML = '<div class="card pad"><h2>What LINE Watch looks for</h2><ul class="muted" style="margin:0;padding-left:20px;display:grid;gap:4px">' +
+        '<li><b style="color:var(--g900)">Indonesian media only.</b> Links hosted under another country’s domain are dropped.</li>' +
+        '<li><b style="color:var(--g900)">LINE services count even when mentioned in passing.</b> Priority: LINE Bank by Hana Bank, LINE Webtoon, LINE Games (Let’s Get Rich, LINE Rangers).</li>' +
+        '<li><b style="color:var(--g900)">Competitors and industry:</b> every article stays in the feed; the daily report shows at most 5 per topic, prominent media first.</li>' +
+        '<li><b style="color:var(--g900)">Articles from outlets that are only on Google News</b> are analysed from the headline and snippet and marked “Headline-only analysis”; their link opens the publisher’s page.</li></ul></div>' +
+        '<div class="controls" style="padding:0"><input type="search" id="lib_q" placeholder="Search topics and keywords" value="' + esc(h.query.q || '') + '" aria-label="Search topics and keywords"></div>' +
+        (groups || '<div class="card empty">No topic or keyword matches “' + esc(h.query.q || '') + '”.</div>');
+      $('lib_q').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }); };
+    });
+  }
+
+  var FORMATS = [['pdf', 'PDF'], ['xlsx', 'Excel'], ['csv', 'CSV'], ['html', 'HTML']];
+
+  function viewReports(my, h) {
+    var day = h.query.day || boot.meta.report_day;
+    var dayInput = '<input type="date" id="r_day" value="' + esc(day) + '" aria-label="Report date">';
+    $('view').innerHTML = '<div class="card controls">' + dayInput + '<span class="small">Covers the 24 hours before 08:00 WIB on this date.</span></div><div class="empty">Preparing the report and English headlines…</div>';
+    $('r_day').onchange = function (e) { if (e.target.value) updateQuery({ day: e.target.value }); };
+    return rpc('api_reportPreview', day).then(function (r) {
+      if (my !== token) return;
+      var notice = r.translated_all ? '' : '<div class="card pad" style="background:var(--orange-tint)"><b>Some headlines are still in Indonesian.</b> ' + esc((r.translation_error || '').replace(/\.?$/, '.')) + ' Reload the page to retry, or download as is.</div>';
+      var empty = r.shown === 0
+        ? '<div class="card empty"><b>No analysed coverage in this window</b><p>' + (day !== boot.meta.report_day ? '<a href="' + esc(buildHash(['reports'], { day: boot.meta.report_day })) + '">Go to the latest day with coverage (' + esc(boot.meta.report_day) + ')</a>' : 'Run Update first, then reload.') + '</p></div>' : '';
+      $('view').innerHTML = '<div class="card controls">' + dayInput + '<span class="small">Covers the 24 hours before 08:00 WIB on this date.</span><span style="margin-left:auto" class="row">' +
+        FORMATS.map(function (f) { return '<button class="btn secondary" data-fmt="' + f[0] + '"' + (r.shown ? '' : ' disabled') + '>Download ' + f[1] + '</button>'; }).join('') + '</span></div>' +
+        '<div class="muted"><b style="color:var(--g900)">' + r.shown + '</b> rows shown of ' + r.total + ' analysed articles · ' +
+        ['LINE', 'COMPETITOR', 'INDUSTRY', 'GOVERNMENT'].map(function (k) { return esc(CATEGORY[k]) + ' ' + (r.counts[k] || 0); }).join(' · ') + '</div>' +
+        notice + empty + (r.shown ? '<div class="card pad report">' + r.html + '</div>' : '');
+      $('r_day').onchange = function (e) { if (e.target.value) updateQuery({ day: e.target.value }); };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-fmt]'), function (b) {
+        b.onclick = function () { download(r.day, b.getAttribute('data-fmt'), b); };
+      });
+    });
+  }
+
+  function download(day, format, button) {
+    var label = button.textContent;
+    button.disabled = true; button.textContent = 'Preparing…';
+    rpc('api_reportFile', day, format).then(function (f) {
+      var bin = atob(f.base64), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var url = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+      var a = document.createElement('a');
+      a.href = url; a.download = f.filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+    }).catch(function (e) { alert('Could not prepare the file: ' + e.message); })
+      .then(function () { button.disabled = false; button.textContent = label; });
+  }
+
+  function viewNarratives(my) {
+    return rpc('api_narratives').then(function (v) {
+      if (my !== token) return;
+      var colors = { POSITIVE: 'var(--green)', NEUTRAL: 'var(--g500)', NEGATIVE: 'var(--red)' };
+      var cards = v.items.map(function (n) {
+        var total = n.tone.POSITIVE + n.tone.NEUTRAL + n.tone.NEGATIVE || 1;
+        return '<article class="card pad"><div class="row"><h3 style="margin:0;font-size:18px">' + esc(n.name) + '</h3>' + (n.line_related ? tag('LINE', 'pos') : '') +
+          '<span class="muted" style="margin-left:auto"><b class="tabular" style="color:var(--g900)">' + n.count + '</b> articles · ' + n.outlet_count + ' outlet' + (n.outlet_count === 1 ? '' : 's') + '</span></div>' +
+          (n.summary ? '<p class="muted" style="margin:8px 0">' + esc(n.summary) + '</p>' : '') +
+          '<div class="sent">' + ['POSITIVE', 'NEUTRAL', 'NEGATIVE'].map(function (k) { return '<i style="width:' + (100 * n.tone[k] / total) + '%;background:' + colors[k] + '"></i>'; }).join('') + '</div>' +
+          '<div class="legend">' + ['POSITIVE', 'NEUTRAL', 'NEGATIVE'].map(function (k) { return '<span><i style="background:' + colors[k] + '"></i>' + titleCase(k) + ' ' + n.tone[k] + '</span>'; }).join('') + '</div>' +
+          (n.key_phrases.length ? '<div class="row" style="margin-top:10px">' + n.key_phrases.map(function (p) { return tag(p, 'outline'); }).join('') + '</div>' : '') +
+          '<div class="foot"><span class="small">Top outlets: ' + esc(n.outlets.map(function (o) { return o.label + ' (' + o.count + ')'; }).join(', ')) + ' · ' + esc(fmtDay(n.first_at)) + (n.first_at !== n.last_at ? ' to ' + esc(fmtDay(n.last_at)) : '') + '</span>' +
+          '<a class="src" href="' + esc(buildHash(['feed'], { narrative: n.id })) + '">View coverage</a></div></article>';
+      }).join('');
+      $('view').innerHTML = '<div class="card controls"><button class="btn" id="refreshNarr">Refresh narratives</button><span class="small">' +
+        (v.generated_at ? 'Claude grouped the last ' + v.period_days + ' days of coverage on ' + esc(fmtDate(v.generated_at)) + '.' : 'Not generated yet. Press Refresh to group recent coverage into stories.') + '</span></div>' +
+        (cards || '<div class="card empty"><b>No narratives yet</b><p>A narrative is a story that several articles are talking about. Press Refresh narratives (needs analysed articles).</p></div>');
+      $('refreshNarr').onclick = function () {
+        var b = $('refreshNarr'); b.disabled = true; b.textContent = 'Grouping…';
+        rpc('api_refreshNarratives').then(function () { render(); }).catch(function (e) { b.disabled = false; b.textContent = 'Refresh narratives'; alert('Could not refresh narratives: ' + e.message); });
+      };
+    });
+  }
+
+  var WINDOWS = [[1, '1 hour'], [6, '6 hours'], [24, '1 day'], [72, '3 days'], [168, '7 days']];
+
+  function viewAlerts(my) {
+    return rpc('api_alerts').then(function (v) {
+      if (my !== token) return;
+      var sel = function (id, label, options) {
+        return '<label class="field"><span>' + label + '</span><select id="' + id + '"><option value="">Any</option>' + options.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('') + '</select></label>';
+      };
+      var rules = v.rules.map(function (r) {
+        return '<div class="alertrow"><div><b>' + esc(r.name) + '</b>' + (r.enabled ? '' : ' ' + tag('Paused', 'outline')) + '<div class="small">' + esc(r.description) + '</div></div>' +
+          (v.can_edit ? '<label class="switch" title="Pause or resume"><input type="checkbox" data-toggle="' + esc(r.id) + '"' + (r.enabled ? ' checked' : '') + '><i></i></label>' +
+            '<button class="btn secondary" data-del="' + esc(r.id) + '">Delete</button>' : '') + '</div>';
+      }).join('');
+      var form = !v.can_edit ? '' : '<div class="card pad" id="alertForm" hidden><h2>New alert</h2><div class="formgrid">' +
+        '<label class="field"><span>Name (optional)</span><input id="a_name" maxlength="80" placeholder="Filled in from the filters"></label>' +
+        sel('a_category', 'Category', Object.keys(CATEGORY).map(function (k) { return [k, CATEGORY[k]]; })) +
+        sel('a_sentiment', 'Sentiment', [['NEGATIVE', 'Negative'], ['NEUTRAL', 'Neutral'], ['POSITIVE', 'Positive']]) +
+        sel('a_importance', 'Importance', [['HIGH', 'High'], ['MEDIUM', 'Medium'], ['LOW', 'Low']]) +
+        sel('a_action', 'Recommended action', Object.keys(ACTION).map(function (k) { return [k, ACTION[k]]; })) +
+        sel('a_topic', 'LINE topic', v.topics.map(function (t) { return [t.key, t.label]; })) +
+        '<label class="field"><span>Company</span><input id="a_company" maxlength="60" placeholder="e.g. WhatsApp"></label>' +
+        '<label class="field"><span>Headline contains</span><input id="a_keyword" maxlength="60"></label>' +
+        '<label class="field"><span>At least (articles)</span><input id="a_min" type="number" min="1" max="50" value="1"></label>' +
+        '<label class="field"><span>Within</span><select id="a_window">' + WINDOWS.map(function (w) { return '<option value="' + w[0] + '"' + (w[0] === 24 ? ' selected' : '') + '>' + w[1] + '</option>'; }).join('') + '</select></label></div>' +
+        '<div class="row" style="margin-top:12px"><button class="btn secondary" id="a_preview">Check against recent coverage</button><button class="btn" id="a_save">Save alert</button><button class="btn secondary" id="a_cancel">Cancel</button><span class="small" id="a_msg"></span></div></div>';
+      var recent = v.recent.length ? v.recent.map(function (l) {
+        return '<div class="alertrow"><div><b>' + esc(l.rule_name) + '</b> · ' + l.count + ' new article' + (l.count === 1 ? '' : 's') + '<div class="small">' + esc(fmtDate(l.fired_at)) + ' · ' +
+          (l.error ? 'email failed: ' + esc(l.error) : 'emailed to ' + esc(l.emailed_to)) + '</div></div></div>';
+      }).join('') : '<div class="small">Nothing has fired yet. Alerts are checked at the end of every Update.</div>';
+      $('view').innerHTML = '<div class="card controls"><span class="muted" style="flex:1">You are emailed (' + esc(v.admins.join(', ')) + ') when a rule is met after an Update.</span>' +
+        (v.can_edit ? '<button class="btn" id="newAlert">New alert</button>' : '<span class="small">Only admins change alerts.</span>') + '</div>' +
+        form + '<div class="card pad"><h2>Rules</h2>' + (rules || '<div class="small">No alerts yet.</div>') + '</div><div class="card pad"><h2>Recently fired</h2>' + recent + '</div>';
+      if (!v.can_edit) return;
+      var fieldValue = function (id) { return $(id).value; };
+      var readForm = function () {
+        return { name: fieldValue('a_name'), category: fieldValue('a_category'), sentiment: fieldValue('a_sentiment'), importance: fieldValue('a_importance'), action: fieldValue('a_action'),
+          topic: fieldValue('a_topic'), company: fieldValue('a_company'), keyword: fieldValue('a_keyword'), min_count: fieldValue('a_min'), window_hours: fieldValue('a_window') };
+      };
+      var msg = function (t, bad) { $('a_msg').textContent = t; $('a_msg').style.color = bad ? 'var(--red)' : ''; };
+      $('newAlert').onclick = function () { $('alertForm').hidden = false; $('newAlert').disabled = true; };
+      $('a_cancel').onclick = function () { render(); };
+      $('a_preview').onclick = function () {
+        msg('Checking…');
+        rpc('api_alertPreview', readForm()).then(function (p) { msg('In the 30 days up to the newest article this would match ' + p.matches_30d + ' article' + (p.matches_30d === 1 ? '' : 's') + (p.sample.length ? ', e.g. “' + p.sample[0].headline.slice(0, 70) + '”' : '') + '.'); })
+          .catch(function (e) { msg(e.message, true); });
+      };
+      $('a_save').onclick = function () {
+        msg('Saving…');
+        rpc('api_saveAlert', readForm()).then(function () { render(); }).catch(function (e) { msg(e.message, true); });
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-toggle]'), function (c) {
+        c.onchange = function () { rpc('api_toggleAlert', c.getAttribute('data-toggle'), c.checked).then(function () { render(); }).catch(function (e) { alert(e.message); render(); }); };
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('[data-del]'), function (b) {
+        b.onclick = function () { if (confirm('Delete this alert?')) rpc('api_deleteAlert', b.getAttribute('data-del')).then(function () { render(); }).catch(function (e) { alert(e.message); }); };
+      });
+    });
+  }
+
+  function viewAdmin(my, h) {
+    if (!BOOT.isAdmin) { $('view').innerHTML = '<div class="error">Only admins can open this page.</div>'; return Promise.resolve(); }
+    var tabName = h.query.tab || 'access';
+    var TABS = [['access', 'Access'], ['sources', 'Sources'], ['keywords', 'Keywords'], ['archive', 'Archive']];
+    return rpc('api_admin').then(function (v) {
+      if (my !== token) return;
+      var tabs = '<div class="row">' + TABS.map(function (t) { return '<a class="btn ' + (t[0] === tabName ? '' : 'secondary') + '" style="display:inline-flex;align-items:center;text-decoration:none" href="' + esc(buildHash(['admin'], { tab: t[0] })) + '">' + t[1] + '</a>'; }).join('') + '</div>';
+      var fail = function (e) { alert(e.message); };
+      var body = '';
+      if (tabName === 'access') {
+        body = '<div class="card pad"><h2>Who can use LINE Watch</h2><p class="muted">At most ' + v.access.max + ' people in total. Admins can also run updates, change alerts and open this page. The script owner (' + esc(v.access.owner) + ') is always an admin. Separate emails with commas or new lines.</p>' +
+          '<div class="formgrid" style="grid-template-columns:1fr 1fr"><label class="field"><span>Admins</span><textarea id="ad_admins" rows="5">' + esc(v.access.admins.join('\n')) + '</textarea></label>' +
+          '<label class="field"><span>Operators (admins are included automatically)</span><textarea id="ad_allowed" rows="5">' + esc(v.access.allowed.filter(function (e) { return v.access.admins.indexOf(e) < 0; }).join('\n')) + '</textarea></label></div>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="ad_save">Save access</button><span class="small" id="ad_msg"></span></div></div>';
+      } else if (tabName === 'sources') {
+        body = '<div class="card pad"><h2>Add or update a feed</h2><div class="formgrid"><label class="field"><span>Outlet name</span><input id="s_name" maxlength="80"></label>' +
+          '<label class="field"><span>Feed address (https://…)</span><input id="s_url"></label>' +
+          '<label class="field"><span>Kind</span><select id="s_kind"><option value="rss">Publisher feed (RSS)</option><option value="google_news">Google News search</option></select></label>' +
+          '<label class="field"><span>Media type</span><select id="s_type">' + ['national', 'technology', 'business', 'government', 'press_release'].map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select></label></div>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="s_save">Save feed</button><span class="small" id="s_msg">Using an address that already exists updates that feed.</span></div></div>' +
+          '<div class="card pad"><h2>Feeds (' + v.sources.length + ')</h2>' + v.sources.map(function (s) {
+            return '<div class="alertrow"><div><b>' + esc(s.media_name) + '</b> ' + tag(s.kind === 'rss' ? 'RSS' : 'Google News', 'outline') + (s.is_active ? '' : ' ' + tag('Paused', 'outline')) +
+              '<div class="small" style="overflow-wrap:anywhere">' + esc(s.feed_url) + '</div>' + (s.last_error ? '<div class="small" style="color:var(--red)">Last error: ' + esc(s.last_error) + '</div>' : '') +
+              '<div class="small">' + (s.last_polled_at ? 'Last read ' + esc(fmtDate(s.last_polled_at)) : 'Never read') + '</div></div>' +
+              '<label class="switch"><input type="checkbox" data-src="' + esc(s.feed_url) + '"' + (s.is_active ? ' checked' : '') + '><i></i></label><button class="btn secondary" data-srcdel="' + esc(s.feed_url) + '">Delete</button></div>';
+          }).join('') + '</div>';
+      } else if (tabName === 'keywords') {
+        var q = (h.query.q || '').toLowerCase();
+        var list = v.keywords.filter(function (k) { return !q || (k.term + ' ' + k.company + ' ' + k.topic + ' ' + k.aliases.join(' ')).toLowerCase().indexOf(q) >= 0; });
+        body = '<div class="card pad"><h2 id="k_title">Add a keyword</h2><div class="formgrid"><label class="field"><span>Search term</span><input id="k_term" maxlength="80"></label>' +
+          '<label class="field"><span>Category</span><select id="k_cat">' + Object.keys(CATEGORY).map(function (k) { return '<option value="' + k + '">' + CATEGORY[k] + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field"><span>Company (optional)</span><input id="k_company" maxlength="60"></label>' +
+          '<label class="field"><span>Also matches (comma separated)</span><input id="k_aliases"></label>' +
+          '<label class="field"><span>Counts</span><select id="k_scope"><option value="">Default for the category</option><option value="anywhere">Anywhere in the article</option><option value="lead">Headline or first paragraph</option></select></label>' +
+          '<label class="field"><span>Topic</span><select id="k_topic"><option value="">None</option>' + v.topics.map(function (t) { return '<option value="' + esc(t.key) + '">' + esc(t.label) + '</option>'; }).join('') + '</select></label></div>' +
+          '<label class="row" style="margin-top:8px"><input type="checkbox" id="k_case"> Exact capitalisation</label>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="k_save">Save keyword</button><button class="btn secondary" id="k_reset" hidden>Cancel edit</button><span class="small" id="k_msg"></span></div></div>' +
+          '<div class="card controls"><input type="search" id="k_search" placeholder="Search keywords" value="' + esc(h.query.q || '') + '"><span class="small">' + list.length + ' of ' + v.keywords.length + '</span></div>' +
+          '<div class="card pad">' + list.slice(0, 100).map(function (k, i) {
+            return '<div class="alertrow"><div><b>' + esc(k.term) + '</b> ' + tag(CATEGORY[k.category] || k.category, 'outline') + (k.is_active ? '' : ' ' + tag('Paused', 'outline')) +
+              '<div class="small">' + esc([k.company, k.topic, k.aliases.length ? 'also: ' + k.aliases.join(', ') : ''].filter(Boolean).join(' · ')) + '</div></div>' +
+              '<label class="switch"><input type="checkbox" data-kw="' + i + '"' + (k.is_active ? ' checked' : '') + '><i></i></label><button class="btn secondary" data-kwedit="' + i + '">Edit</button><button class="btn secondary" data-kwdel="' + i + '">Delete</button></div>';
+          }).join('') + (list.length > 100 ? '<div class="small">Showing the first 100. Search to narrow down.</div>' : '') + '</div>';
+        v.shownKeywords = list;
+      } else {
+        var a = v.archive;
+        body = '<div class="card pad"><h2>Archive</h2><p class="muted">Articles older than ' + a.days + ' days move to a yearly archive spreadsheet and are kept there (without the stored page text). Reports are not affected. Articles still waiting for analysis stay.</p>' +
+          '<p><b class="tabular">' + a.eligible + '</b> article' + (a.eligible === 1 ? '' : 's') + ' ready to archive' + (a.last_archived_at ? ' · last archived ' + esc(fmtDate(a.last_archived_at)) : '') + '.' +
+          (a.spreadsheet_id ? ' <a href="https://docs.google.com/spreadsheets/d/' + esc(a.spreadsheet_id) + '" target="_blank" rel="noopener noreferrer">Open the archive spreadsheet ↗</a>' : '') + '</p>' +
+          '<div class="row"><button class="btn" id="arch_run"' + (a.eligible ? '' : ' disabled') + '>Archive now</button><span class="small" id="arch_msg"></span></div></div>';
+      }
+      $('view').innerHTML = tabs + body;
+      var on = function (id, fn) { var el = $(id); if (el) el.onclick = fn; };
+      var msg = function (id, t, bad) { $(id).textContent = t; $(id).style.color = bad ? 'var(--red)' : ''; };
+      if (tabName === 'access') on('ad_save', function () {
+        msg('ad_msg', 'Saving…');
+        rpc('api_saveAccess', $('ad_allowed').value, $('ad_admins').value).then(function (r) { msg('ad_msg', 'Saved: ' + r.allowed.length + ' people, ' + r.admins.length + ' admin' + (r.admins.length === 1 ? '' : 's') + '.'); }).catch(function (e) { msg('ad_msg', e.message, true); });
+      });
+      if (tabName === 'sources') {
+        on('s_save', function () {
+          msg('s_msg', 'Saving…');
+          rpc('api_saveSource', { media_name: $('s_name').value, feed_url: $('s_url').value, kind: $('s_kind').value, media_type: $('s_type').value }).then(function () { render(); }).catch(function (e) { msg('s_msg', e.message, true); });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-src]'), function (c) { c.onchange = function () { rpc('api_toggleSource', c.getAttribute('data-src'), c.checked).catch(fail).then(render); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-srcdel]'), function (b) { b.onclick = function () { if (confirm('Delete this feed? Articles already collected stay.')) rpc('api_deleteSource', b.getAttribute('data-srcdel')).then(render).catch(fail); }; });
+      }
+      if (tabName === 'keywords') {
+        var original = '';
+        $('k_search').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }, true); };
+        on('k_save', function () {
+          msg('k_msg', 'Saving…');
+          rpc('api_saveKeyword', { original_term: original, term: $('k_term').value, category: $('k_cat').value, company: $('k_company').value, aliases: $('k_aliases').value, scope: $('k_scope').value, topic: $('k_topic').value, case_sensitive: $('k_case').checked })
+            .then(function () { render(); }).catch(function (e) { msg('k_msg', e.message, true); });
+        });
+        on('k_reset', function () { render(); });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kw]'), function (c) { c.onchange = function () { rpc('api_toggleKeyword', v.shownKeywords[c.getAttribute('data-kw')].term, c.checked).catch(fail).then(render); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kwdel]'), function (b) { b.onclick = function () { var k = v.shownKeywords[b.getAttribute('data-kwdel')]; if (confirm('Delete the keyword “' + k.term + '”?')) rpc('api_deleteKeyword', k.term).then(render).catch(fail); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kwedit]'), function (b) {
+          b.onclick = function () {
+            var k = v.shownKeywords[b.getAttribute('data-kwedit')];
+            original = k.term; $('k_title').textContent = 'Edit “' + k.term + '”'; $('k_term').value = k.term; $('k_cat').value = k.category; $('k_company').value = k.company || ''; $('k_aliases').value = k.aliases.join(', ');
+            $('k_scope').value = k.scope || ''; $('k_topic').value = k.topic || ''; $('k_case').checked = !!k.case_sensitive; $('k_reset').hidden = false; window.scrollTo(0, 0);
+          };
+        });
+      }
+      if (tabName === 'archive') on('arch_run', function () {
+        if (!confirm('Move articles older than 90 days to the archive spreadsheet now?')) return;
+        $('arch_run').disabled = true; msg('arch_msg', 'Archiving…');
+        rpc('api_archiveOld').then(function (r) { msg('arch_msg', 'Moved ' + r.moved + ' article' + (r.moved === 1 ? '' : 's') + '.'); setTimeout(render, 1500); }).catch(function (e) { $('arch_run').disabled = false; msg('arch_msg', e.message, true); });
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ update run
+
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function renderRun(st) {
+    var panel = $('runPanel');
+    if (!st || st.status === 'none') { panel.hidden = true; return; }
+    var c = st.counters || {};
+    var active = st.status === 'running';
+    panel.hidden = false;
+    panel.className = 'runbar' + (st.status === 'done' ? ' ok' : (st.status === 'failed' || st.status === 'cancelled') ? ' bad' : '');
+    var title = active ? esc(st.label || 'Updating') : st.status === 'done' ? 'Update finished' : st.status === 'cancelled' ? 'Update cancelled' : 'Update stopped';
+    var detail = active
+      ? 'Feeds ' + (c.sources || 0) + ' · found ' + (c.found || 0) + ' · to check ' + (st.queue_total || 0) + ' · new ' + (c.inserted || 0) + ' · duplicates ' + (c.duplicates || 0) +
+        (st.analyze_total ? ' · analysed ' + (c.analyzed || 0) + ' of ' + st.analyze_total : '')
+      : esc(st.message || '');
+    panel.innerHTML = '<div class="head"><b>' + title + '</b>' + (active ? '<span class="small">You can close this tab: it carries on in the background within a few minutes.</span>' : '') +
+      '<span class="pct tabular">' + (active ? st.percent + '%' : '') + '</span>' +
+      (active && boot.user.isAdmin ? '<button class="btn secondary" id="cancelRun">Cancel</button>' : '') +
+      (active && st.stale && !running ? '<button class="btn" id="resumeRun">Resume</button>' : '') +
+      (!active ? '<button class="btn secondary" id="dismissRun">Dismiss</button>' : '') + '</div>' +
+      (active ? '<div class="bar"><i style="width:' + st.percent + '%"></i></div>' : '') +
+      '<div class="detail">' + detail + '</div>';
+    if ($('cancelRun')) $('cancelRun').onclick = function () { if (confirm('Cancel this update? Articles already collected are kept.')) rpc('api_cancelRun', st.run_id).then(renderRun).catch(showRunError); };
+    if ($('resumeRun')) $('resumeRun').onclick = function () { drive(st.run_id); };
+    if ($('dismissRun')) $('dismissRun').onclick = function () { $('runPanel').hidden = true; };
+    $('updateBtn').disabled = active;
+  }
+
+  function showRunError(e) {
+    var panel = $('runPanel');
+    panel.hidden = false; panel.className = 'runbar bad';
+    panel.innerHTML = '<div class="head"><b>The update could not continue</b></div><div class="detail">' + esc(e.message) + '</div>';
+    $('updateBtn').disabled = false;
+  }
+
+  function startPolling() {
+    if (poller) return;
+    poller = setInterval(function () {
+      rpc('api_runStatus').then(function (st) {
+        if (st.status === 'running') renderRun(st);
+        else if (!running) { stopPolling(); finished(st); }
+      }).catch(function () { /* keep trying */ });
+    }, 3000);
+  }
+  function stopPolling() { clearInterval(poller); poller = null; }
+
+  /** Calls api_runChunk until the run is over; each call works for up to ~4 minutes on the server. */
+  function drive(runId) {
+    if (running) return Promise.resolve();
+    running = true;
+    startPolling();
+    var loop = function () {
+      var t0 = Date.now();
+      return rpc('api_runChunk', runId).then(function (st) {
+        renderRun(st);
+        if (st.status !== 'running') return st;
+        return wait(Date.now() - t0 < 2000 ? 3000 : 0).then(loop); // returned fast: another chunk is busy, do not spin
+      });
+    };
+    return loop().then(function (st) { running = false; stopPolling(); finished(st); })
+      .catch(function (e) { running = false; stopPolling(); showRunError(e); });
+  }
+
+  function finished(st) {
+    renderRun(st);
+    return rpc('api_bootstrap').then(function (b) { boot = b; showStatus(); render(); });
+  }
+
+  function startUpdate() {
+    if (running) return;
+    if (!confirm('Update now?\n\nThis collects new articles from the media feeds and analyses them with Claude. It usually takes a few minutes. You can keep this tab open to follow progress.')) return;
+    $('updateBtn').disabled = true;
+    rpc('api_startUpdate').then(function (st) { renderRun(st); return drive(st.run_id); }).catch(showRunError);
+  }
+
+  // ------------------------------------------------------------ shell
+
+  var TITLES = { home: 'Home', feed: 'Latest feed', library: 'Topic library', reports: 'Reports', narratives: 'Narratives', alerts: 'Alerts', admin: 'Admin' };
+
+  function render() {
+    var h = parseHash();
+    var my = ++token;
+    var area = h.path[0] || 'home';
+    var category = area === 'coverage' ? (h.path[1] || '').toUpperCase() : '';
+    var current = area === 'coverage' ? '#/coverage/' + category : '#/' + area;
+    $('nav').innerHTML = NAV.map(function (n) {
+      return '<a href="' + n[0] + '" class="' + (n[0] === current ? 'active' : '') + (n[2] ? ' soon' : '') + '">' + esc(n[1]) + '</a>';
+    }).join('');
+    $('title').textContent = area === 'coverage' ? (CATEGORY[category] || 'Coverage') + ' coverage' : (TITLES[area] || 'Home');
+    $('view').innerHTML = '<div class="empty">Loading…</div>';
+    var p = area === 'feed' ? viewFeed(my, h, '') : area === 'coverage' ? viewFeed(my, h, CATEGORY[category] ? category : '')
+      : area === 'library' ? viewLibrary(my, h) : area === 'reports' ? viewReports(my, h)
+      : area === 'narratives' ? viewNarratives(my) : area === 'alerts' ? viewAlerts(my) : area === 'admin' ? viewAdmin(my, h) : viewHome(my, h);
+    p.catch(function (e) { if (my === token) $('view').innerHTML = '<div class="error">Something went wrong: ' + esc(e.message) + '</div>'; });
+  }
+
+  function showStatus() {
+    var m = boot.meta;
+    $('status').textContent = m.article_count + ' articles · data up to ' + fmtDay(m.data_until) +
+      (m.last_update_at ? ' · last updated ' + fmtDate(m.last_update_at) : ' · not updated yet');
+  }
+
+  function start() {
+    $('userEmail').textContent = BOOT.email;
+    $('userRole').textContent = BOOT.isAdmin ? 'Admin' : 'Operator';
+    rpc('api_bootstrap').then(function (b) {
+      boot = b;
+      showStatus();
+      $('updateBtn').onclick = startUpdate;
+      window.addEventListener('hashchange', function () { if (location.hash && location.hash !== route) { route = location.hash; render(); } }); // back/forward
+      document.addEventListener('click', function (e) { // menu and in-page links change the view directly
+        var a = e.target.closest ? e.target.closest('a[href^="#/"]') : null;
+        if (a) { e.preventDefault(); go(a.getAttribute('href')); }
+      });
+      render();
+      rpc('api_runStatus').then(function (st) { // a run may already be going (started earlier, or continued by the backup trigger)
+        if (st.status === 'running') { renderRun(st); startPolling(); }
+      }).catch(function () {});
+    }).catch(function (e) { $('view').innerHTML = '<div class="error">Could not load: ' + esc(e.message) + '</div>'; });
+  }
+
+  start();
+})();
+</script>
