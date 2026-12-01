@@ -25,10 +25,33 @@ Without `clasp`, you install by pasting files into the editor. Paste each file f
 
 ## Upgrading from phase 1
 
-1. Paste the four new files (`Classify`, `Prompts`, `Llm`, `Pipeline`) and replace the changed ones (see the table). Replace the manifest, which has one new permission.
-2. Run **`setup`** again from the **Schema** file. It adds the new `queue` and `seen` tabs and the new columns of `articles` and `runs`, and approves the new permission (managing the backup trigger). Existing data is untouched; it only fills tabs that are empty.
+**Phase 2 changes 12 files. Paste each one in full, then Save.**
+
+New files (create them: Script for `.gs`, HTML for `.html`):
+- [ ] `Classify` (from `Classify.gs`)
+- [ ] `Prompts` (from `Prompts.gs`)
+- [ ] `Llm` (from `Llm.gs`)
+- [ ] `Pipeline` (from `Pipeline.gs`)
+
+Existing files to replace with the new content:
+- [ ] `Code` (`Code.gs`)
+- [ ] `Data` (`Data.gs`)
+- [ ] `Schema` (`Schema.gs`)
+- [ ] `SeedData` (`SeedData.gs`)
+- [ ] `Index` (`Index.html`)
+- [ ] `Styles` (`Styles.html`)
+- [ ] `App` (`App.html`)
+- [ ] `appsscript.json` (the manifest; it has one new permission)
+
+Not changed since phase 1, leave as they are: `Auth`, `Logic`, `SeedArticles`.
+
+Then:
+
+1. Run **`setup`** again from the **Schema** file (see step 2 below).
+2. `setup` adds the new `queue` and `seen` tabs and the new columns of `articles` and `runs`, and approves the new permission (managing the backup trigger). Existing data is untouched; it only fills tabs that are empty. Its message lists the new tabs it created (`new tabs: queue, seen`).
 3. Add the `ANTHROPIC_API_KEY` script property.
-4. **Deploy > Manage deployments > pencil > Version: New version > Deploy**.
+4. **Deploy > Manage deployments > pencil > Version: New version > Deploy.** The web app URL serves the deployed version, not the code you just saved, so skipping this leaves the old page (with the Update button still disabled).
+5. Hard-refresh the web app (Cmd+Shift+R).
 
 ## Using Update
 
