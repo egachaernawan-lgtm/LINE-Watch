@@ -42,8 +42,18 @@
     });
   }
 
+  // The page is shown inside Apps Script's sandboxed frame, so the browser address bar is not ours to rely on.
+  // The current view lives in `route`; the URL hash is only mirrored when the browser allows it.
+  var route = location.hash || '#/home';
+
+  function go(hash, replace) {
+    route = hash;
+    try { if (replace) location.replace(hash); else location.hash = hash; } catch (e) { /* the frame may forbid it: the view still changes */ }
+    render();
+  }
+
   function parseHash() {
-    var raw = (location.hash || '#/home').slice(1);
+    var raw = route.slice(1);
     var parts = raw.split('?');
     var query = {};
     (parts[1] || '').split('&').forEach(function (kv) {
@@ -62,7 +72,7 @@
     var h = parseHash();
     Object.keys(updates).forEach(function (k) { h.query[k] = updates[k]; });
     if (!keepPage) delete h.query.page;
-    location.replace(buildHash(h.path, h.query));
+    go(buildHash(h.path, h.query), true);
   }
 
   // ------------------------------------------------------------ small components
@@ -335,7 +345,11 @@
       boot = b;
       showStatus();
       $('updateBtn').onclick = startUpdate;
-      window.addEventListener('hashchange', render);
+      window.addEventListener('hashchange', function () { if (location.hash && location.hash !== route) { route = location.hash; render(); } }); // back/forward
+      document.addEventListener('click', function (e) { // menu and in-page links change the view directly
+        var a = e.target.closest ? e.target.closest('a[href^="#/"]') : null;
+        if (a) { e.preventDefault(); go(a.getAttribute('href')); }
+      });
       render();
       rpc('api_runStatus').then(function (st) { // a run may already be going (started earlier, or continued by the backup trigger)
         if (st.status === 'running') { renderRun(st); startPolling(); }

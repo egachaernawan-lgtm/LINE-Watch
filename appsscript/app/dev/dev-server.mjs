@@ -45,6 +45,12 @@ http.createServer((req, res) => {
     });
     return;
   }
+  if (req.url === "/frame") { // the app inside a sandboxed iframe, as Apps Script serves it
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end('<!doctype html><title>frame</title><iframe id="app" src="/" style="border:0;width:100%;height:95vh" ' +
+      'sandbox="allow-downloads allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts allow-top-navigation-by-user-activation"></iframe>');
+    return;
+  }
   const out = app.call("doGet").getContent();
   res.setHeader("content-type", "text/html; charset=utf-8");
   res.end(out.replace("<script>window.BOOT", SHIM + "<script>window.BOOT"));
