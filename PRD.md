@@ -1,6 +1,6 @@
 # LINE WATCH: Product Requirements Document
 
-Status: draft v2 (adds the Google Apps Script rollout). Owner: Ega Chaernawan. Last updated: 2026-11-10.
+Status: draft v3 (Apps Script rollout mandated; operator-triggered updates). Owner: Ega Chaernawan. Last updated: 2026-11-17.
 
 Related: [README.md](README.md) (run and deploy), [ARCHITECTURE.md](ARCHITECTURE.md) (current Python/GCP design), [DEMO-SCRIPT.md](DEMO-SCRIPT.md) (stakeholder demo), `design/wireframes/design_handoff_line_watch/README.md` (screen spec and tokens).
 
@@ -84,7 +84,7 @@ LINE-Watch/
 
 - **Data:** Google Sheets, one tab each for `articles`, `sources`, `keywords`, `reports`, `runs`. The schema mirrors the Postgres tables. Postgres is not reachable from Apps Script's JDBC service. Move older rows to archive tabs monthly. BigQuery is the upgrade path if volume outgrows Sheets.
 - **Access:** web app executing as the user accessing it, restricted to an allow-list of up to 10 emails plus the admin list, both in Script Properties. Owner account: ega.chaernawan@linecorp.com. The default `script.google.com` web app URL is used (no custom domain).
-- **Scheduling:** time-driven triggers replace Cloud Scheduler (every 15 minutes; daily report at 08:00 Asia/Jakarta).
+- **Updates are operator-triggered (D10).** An operator presses **Update** in the UI each morning; nothing runs on a schedule. The button starts a resumable job (see 6.5). A scheduled backup trigger can be added later if the team wants one.
 - **Gemini:** REST API with the key in Script Properties; `UrlFetchApp.fetchAll` for parallel requests; retry with backoff on 429 and 5xx.
 - **UI:** plain HTML, CSS and JS served by `HtmlService`, ported from the Next.js screens and design tokens.
 - **Operations:** separate dev and production deployments, failure emails to the admin, run history in the `runs` tab.
@@ -116,7 +116,7 @@ LINE-Watch/
 | Daily quotas (URL fetches, trigger runtime, email) | Runs stop when exhausted | Measure real usage in phase 2; budget for 35 sources every 15 minutes; alert on quota errors |
 | No article-extraction library | Less accurate body text and summaries | Use feed text plus simple HTML cleaning; check accuracy against labelled samples (section 7) |
 | Google News links need decoding | Outlets that only have a Google News feed (for example Detik, Kompas, Kontan) cannot be linked to the original; Google may rate-limit decoding | Implement decoding (D4); fall back to the Google News link, which still opens the publisher page; log decode failures |
-| Gemini billing deferred (D6) | Free-tier quotas returned 429 errors in testing, so live analysis in phase 2 may be incomplete | Billing must be enabled before M2 (live ingestion); until then phase 1 runs on existing data |
+| Gemini billing deferred (D6) | Free-tier quotas returned 429 errors in testing, so live analysis in phase 2 may be incomplete | Billing is enabled on the owner's own account (D11) so quota errors should not block the pilot; hand over to a company-owned project later |
 | Sheets as database | Slow past tens of thousands of rows; 10M-cell limit | Monthly archive tabs; BigQuery later |
 | Gemini model availability | On 2026-11-05 `gemini-3.8-flash` hung without error while `gemini-3.1-flash-lite` answered in about 1.5 seconds | Configurable model name, request timeout, fallback model |
 | Platform lock-in | Apps Script limits may become a ceiling | Keep the Python backend as reference and fallback |
@@ -139,7 +139,8 @@ Proposed targets, to be confirmed with the global team:
 |---|---|
 | M0 | PRD approved; `appsscript/` skeleton, `clasp` login, Sheet schema (owner account confirmed) |
 | M1 | Phase 1 complete: read-only dashboard on real data |
-| M2 | Phase 2 complete: live ingestion and analysis every 15 minutes. Needs Gemini billing (about 2026-11-24) |
+| M1.5 | Feasibility spike passed (section 6.5): the morning run fits the Apps Script limits |
+| M2 | Phase 2 complete: the operator's Update button collects and analyses new articles, with progress shown |
 | M3 | Phase 3 complete: reports, admin, alerts, runbook; pilot with the comms team |
 | M4 | Full rollout |
 
@@ -156,18 +157,34 @@ Decided on 2026-11-10:
 | D3 | Custom domain | Not needed; use the default web app URL |
 | D4 | Google News-only outlets | Implement link decoding in phase 2, with fallback to the Google News link |
 | D5 | Narratives and Alerts (F12) | In scope for rollout (phase 3) |
-| D6 | Gemini | Keep the current model for now. Billing owner: bambang.ramdhan@linecorp.com; billing expected to be available about 2026-11-24 (two weeks from 2026-11-10). Must be on before M2 |
+| D6 | Gemini | Billing owner was to be bambang.ramdhan@linecorp.com (about 2026-11-24); superseded by D11 for now |
 | D7 | Retention | 90 days in the main `articles` tab; older rows moved monthly to a yearly archive spreadsheet and kept; reports kept forever |
 | D8 | Alert delivery | Alerts are emailed to the admins (D2) via Apps Script `MailApp`, and also shown on the Alerts screen |
 | D9 | Narratives | Gemini groups recent articles by topic into narratives (accepted as the starting approach; review after the pilot) |
+
+| D10 | How updates run | Manual: an operator presses **Update** in the UI each morning. No scheduled triggers. The page shows when it was last updated |
+| D11 | Billing | Available on 2026-11-17 on the owner's own account. Needs a handover to a company-owned billing project and a key rotation later |
+| D13 | LLM provider | Candidate: Claude Haiku 5.5 (prepaid credit, about $5 to start; $0.10 / $0.50 per million input/output tokens, tokens count about 30% higher than older models). Gemini stays supported in the spike. Decide after the spike compares quality on real articles |
+| D12 | Platform | Apps Script is mandated by the CPO and the global team. The Python stack stays as the reference implementation |
 
 Still open:
 1. **Remaining operators:** up to 8 more emails can be added later; roles (admin or operator) to be set when they are.
 2. **Alert rules:** which conditions trigger an alert by default (for example negative LINE coverage with high importance), to be defined in phase 3 with the admins.
 
-## 10. Current status (2026-11-16)
+### 6.5 Operator-triggered update and the feasibility spike
+
+A morning run (35 sources, Google News link decoding, page fetches, Gemini analysis of hundreds of articles) cannot finish in one execution (about 6 minutes). Design:
+
+1. **Update** creates a job row in the Sheet and starts the first chunk.
+2. Each chunk does a bounded amount of work (collect feeds, then fetch and classify, then analyse in batches) and queues the next with a one-time trigger, so it continues if the tab is closed.
+3. The page shows progress and "last updated". Only allow-listed operators can start a run.
+4. Cost control: Gemini is only called when a run is started.
+
+Before building, a **feasibility spike** (`appsscript/spike/`) measures, inside Apps Script: feed fetch and parse time, Google News link decoding (success rate, time), article page fetch, one Gemini batch call, and a Sheet write, plus the number of URL fetches used. Pass criteria are in `appsscript/spike/README.md`.
+
+## 10. Current status (2026-11-17)
 
 - Python stack: ingestion, analysis and reports work locally. About 800 articles are stored; analysis is being caught up at about 50 articles per run on `gemini-3.1-flash-lite`.
 - Vercel demo: live from `snapshot.json`.
-- Apps Script: **postponed** (2026-11-16) while the topic library (F13) was built. Not started. Decisions D1 to D9 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so the plan uses manual paste deployment. Next step when resumed is M0 (skeleton, Sheet schema).
+- Apps Script: **resumed** (2026-11-17). Decisions D1 to D12 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. Current step: the feasibility spike (M1.5), then M0/phase 1.
 - Topic library (F13): built on the Python stack and the Next.js app (Library page, topic filter). Apps Script phases will need to port the topic model.
