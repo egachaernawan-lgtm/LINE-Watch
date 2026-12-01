@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const APP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Classify.gs", "Prompts.gs", "Llm.gs", "Pipeline.gs", "Report.gs", "Alerts.gs", "Narratives.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
+const GS_FILES = ["SeedData.gs", "SeedArticles.gs", "Logic.gs", "Classify.gs", "Prompts.gs", "Llm.gs", "Pipeline.gs", "Report.gs", "Alerts.gs", "Narratives.gs", "Admin.gs", "Archive.gs", "Auth.gs", "Schema.gs", "Data.gs", "Code.gs"];
 
 class FakeRange {
   constructor(sheet, r, c, nr, nc) { Object.assign(this, { sheet, r, c, nr, nc }); }
@@ -45,6 +45,7 @@ export const clone = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x))
 
 export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega.chaernawan@linecorp.com", properties = {} } = {}) {
   const sheets = new Map();
+  const archives = new Map();
   const props = { ...properties };
   const toasts = [];
   const ss = {
@@ -81,7 +82,11 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
       newTrigger: (fn) => ({ timeBased: () => ({ after: (ms) => ({ create: () => { const t = { getHandlerFunction: () => fn, ms }; triggers.push(t); return t; } }) }) }),
     },
     MailApp: { sendEmail: (m) => { if (state.mailError) throw new Error(state.mailError); mails.push(m); } },
-    SpreadsheetApp: { getActiveSpreadsheet: () => ss },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ss,
+      create: (name) => { const id = "arch" + (archives.size + 1); const map = new Map(); const a = { name, id, sheets: map, getId: () => id, getUrl: () => "https://docs.google.com/spreadsheets/d/" + id, getSheetByName: (n) => map.get(n) ?? null, insertSheet: (n) => { const sh = new FakeSheet(n); map.set(n, sh); return sh; } }; archives.set(id, a); return a; },
+      openById: (id) => { if (!archives.has(id)) throw new Error("no such spreadsheet"); return archives.get(id); },
+    },
     Session: { getActiveUser: () => ({ getEmail: () => state.email }), getEffectiveUser: () => ({ getEmail: () => owner }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; } }) },
     HtmlService: {
@@ -98,7 +103,7 @@ export function createApp({ email = "bambang.ramdhan@linecorp.com", owner = "ega
     },
   });
   for (const f of GS_FILES) vm.runInContext(readFileSync(join(APP_DIR, f), "utf8"), ctx, { filename: f });
-  return { ctx, sheets, props, toasts, requests, triggers, lock, sleeps, mails, state, setHttp: (fn) => { state.http = fn; }, setUser: (e) => { state.email = e; }, call: (fn, ...args) => { const r = ctx[fn](...args); return r && typeof r.getContent === "function" ? r : clone(r); } };
+  return { ctx, sheets, archives, props, toasts, requests, triggers, lock, sleeps, mails, state, setHttp: (fn) => { state.http = fn; }, setUser: (e) => { state.email = e; }, call: (fn, ...args) => { const r = ctx[fn](...args); return r && typeof r.getContent === "function" ? r : clone(r); } };
 }
 
 /** App with setup() and seedArticles() already run, like a freshly installed Sheet. */

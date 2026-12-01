@@ -9,7 +9,7 @@
   var NAV = [
     ['#/home', 'Home'], ['#/feed', 'Latest feed'], ['#/coverage/LINE', 'LINE coverage'], ['#/coverage/COMPETITOR', 'Competitors'],
     ['#/coverage/INDUSTRY', 'Industry'], ['#/coverage/GOVERNMENT', 'Government'], ['#/narratives', 'Narratives'], ['#/alerts', 'Alerts'], ['#/library', 'Topic library'], ['#/reports', 'Reports'],
-  ];
+  ].concat(BOOT.isAdmin ? [['#/admin', 'Admin']] : []);
   var boot = null; // result of api_bootstrap
   var running = false; // an update run is being driven from this page
   var poller = null;
@@ -353,6 +353,99 @@
     });
   }
 
+  function viewAdmin(my, h) {
+    if (!BOOT.isAdmin) { $('view').innerHTML = '<div class="error">Only admins can open this page.</div>'; return Promise.resolve(); }
+    var tabName = h.query.tab || 'access';
+    var TABS = [['access', 'Access'], ['sources', 'Sources'], ['keywords', 'Keywords'], ['archive', 'Archive']];
+    return rpc('api_admin').then(function (v) {
+      if (my !== token) return;
+      var tabs = '<div class="row">' + TABS.map(function (t) { return '<a class="btn ' + (t[0] === tabName ? '' : 'secondary') + '" style="display:inline-flex;align-items:center;text-decoration:none" href="' + esc(buildHash(['admin'], { tab: t[0] })) + '">' + t[1] + '</a>'; }).join('') + '</div>';
+      var fail = function (e) { alert(e.message); };
+      var body = '';
+      if (tabName === 'access') {
+        body = '<div class="card pad"><h2>Who can use LINE Watch</h2><p class="muted">At most ' + v.access.max + ' people in total. Admins can also run updates, change alerts and open this page. The script owner (' + esc(v.access.owner) + ') is always an admin. Separate emails with commas or new lines.</p>' +
+          '<div class="formgrid" style="grid-template-columns:1fr 1fr"><label class="field"><span>Admins</span><textarea id="ad_admins" rows="5">' + esc(v.access.admins.join('\n')) + '</textarea></label>' +
+          '<label class="field"><span>Operators (admins are included automatically)</span><textarea id="ad_allowed" rows="5">' + esc(v.access.allowed.filter(function (e) { return v.access.admins.indexOf(e) < 0; }).join('\n')) + '</textarea></label></div>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="ad_save">Save access</button><span class="small" id="ad_msg"></span></div></div>';
+      } else if (tabName === 'sources') {
+        body = '<div class="card pad"><h2>Add or update a feed</h2><div class="formgrid"><label class="field"><span>Outlet name</span><input id="s_name" maxlength="80"></label>' +
+          '<label class="field"><span>Feed address (https://…)</span><input id="s_url"></label>' +
+          '<label class="field"><span>Kind</span><select id="s_kind"><option value="rss">Publisher feed (RSS)</option><option value="google_news">Google News search</option></select></label>' +
+          '<label class="field"><span>Media type</span><select id="s_type">' + ['national', 'technology', 'business', 'government', 'press_release'].map(function (t) { return '<option>' + t + '</option>'; }).join('') + '</select></label></div>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="s_save">Save feed</button><span class="small" id="s_msg">Using an address that already exists updates that feed.</span></div></div>' +
+          '<div class="card pad"><h2>Feeds (' + v.sources.length + ')</h2>' + v.sources.map(function (s) {
+            return '<div class="alertrow"><div><b>' + esc(s.media_name) + '</b> ' + tag(s.kind === 'rss' ? 'RSS' : 'Google News', 'outline') + (s.is_active ? '' : ' ' + tag('Paused', 'outline')) +
+              '<div class="small" style="overflow-wrap:anywhere">' + esc(s.feed_url) + '</div>' + (s.last_error ? '<div class="small" style="color:var(--red)">Last error: ' + esc(s.last_error) + '</div>' : '') +
+              '<div class="small">' + (s.last_polled_at ? 'Last read ' + esc(fmtDate(s.last_polled_at)) : 'Never read') + '</div></div>' +
+              '<label class="switch"><input type="checkbox" data-src="' + esc(s.feed_url) + '"' + (s.is_active ? ' checked' : '') + '><i></i></label><button class="btn secondary" data-srcdel="' + esc(s.feed_url) + '">Delete</button></div>';
+          }).join('') + '</div>';
+      } else if (tabName === 'keywords') {
+        var q = (h.query.q || '').toLowerCase();
+        var list = v.keywords.filter(function (k) { return !q || (k.term + ' ' + k.company + ' ' + k.topic + ' ' + k.aliases.join(' ')).toLowerCase().indexOf(q) >= 0; });
+        body = '<div class="card pad"><h2 id="k_title">Add a keyword</h2><div class="formgrid"><label class="field"><span>Search term</span><input id="k_term" maxlength="80"></label>' +
+          '<label class="field"><span>Category</span><select id="k_cat">' + Object.keys(CATEGORY).map(function (k) { return '<option value="' + k + '">' + CATEGORY[k] + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field"><span>Company (optional)</span><input id="k_company" maxlength="60"></label>' +
+          '<label class="field"><span>Also matches (comma separated)</span><input id="k_aliases"></label>' +
+          '<label class="field"><span>Counts</span><select id="k_scope"><option value="">Default for the category</option><option value="anywhere">Anywhere in the article</option><option value="lead">Headline or first paragraph</option></select></label>' +
+          '<label class="field"><span>Topic</span><select id="k_topic"><option value="">None</option>' + v.topics.map(function (t) { return '<option value="' + esc(t.key) + '">' + esc(t.label) + '</option>'; }).join('') + '</select></label></div>' +
+          '<label class="row" style="margin-top:8px"><input type="checkbox" id="k_case"> Exact capitalisation</label>' +
+          '<div class="row" style="margin-top:12px"><button class="btn" id="k_save">Save keyword</button><button class="btn secondary" id="k_reset" hidden>Cancel edit</button><span class="small" id="k_msg"></span></div></div>' +
+          '<div class="card controls"><input type="search" id="k_search" placeholder="Search keywords" value="' + esc(h.query.q || '') + '"><span class="small">' + list.length + ' of ' + v.keywords.length + '</span></div>' +
+          '<div class="card pad">' + list.slice(0, 100).map(function (k, i) {
+            return '<div class="alertrow"><div><b>' + esc(k.term) + '</b> ' + tag(CATEGORY[k.category] || k.category, 'outline') + (k.is_active ? '' : ' ' + tag('Paused', 'outline')) +
+              '<div class="small">' + esc([k.company, k.topic, k.aliases.length ? 'also: ' + k.aliases.join(', ') : ''].filter(Boolean).join(' · ')) + '</div></div>' +
+              '<label class="switch"><input type="checkbox" data-kw="' + i + '"' + (k.is_active ? ' checked' : '') + '><i></i></label><button class="btn secondary" data-kwedit="' + i + '">Edit</button><button class="btn secondary" data-kwdel="' + i + '">Delete</button></div>';
+          }).join('') + (list.length > 100 ? '<div class="small">Showing the first 100. Search to narrow down.</div>' : '') + '</div>';
+        v.shownKeywords = list;
+      } else {
+        var a = v.archive;
+        body = '<div class="card pad"><h2>Archive</h2><p class="muted">Articles older than ' + a.days + ' days move to a yearly archive spreadsheet and are kept there (without the stored page text). Reports are not affected. Articles still waiting for analysis stay.</p>' +
+          '<p><b class="tabular">' + a.eligible + '</b> article' + (a.eligible === 1 ? '' : 's') + ' ready to archive' + (a.last_archived_at ? ' · last archived ' + esc(fmtDate(a.last_archived_at)) : '') + '.' +
+          (a.spreadsheet_id ? ' <a href="https://docs.google.com/spreadsheets/d/' + esc(a.spreadsheet_id) + '" target="_blank" rel="noopener noreferrer">Open the archive spreadsheet ↗</a>' : '') + '</p>' +
+          '<div class="row"><button class="btn" id="arch_run"' + (a.eligible ? '' : ' disabled') + '>Archive now</button><span class="small" id="arch_msg"></span></div></div>';
+      }
+      $('view').innerHTML = tabs + body;
+      var on = function (id, fn) { var el = $(id); if (el) el.onclick = fn; };
+      var msg = function (id, t, bad) { $(id).textContent = t; $(id).style.color = bad ? 'var(--red)' : ''; };
+      if (tabName === 'access') on('ad_save', function () {
+        msg('ad_msg', 'Saving…');
+        rpc('api_saveAccess', $('ad_allowed').value, $('ad_admins').value).then(function (r) { msg('ad_msg', 'Saved: ' + r.allowed.length + ' people, ' + r.admins.length + ' admin' + (r.admins.length === 1 ? '' : 's') + '.'); }).catch(function (e) { msg('ad_msg', e.message, true); });
+      });
+      if (tabName === 'sources') {
+        on('s_save', function () {
+          msg('s_msg', 'Saving…');
+          rpc('api_saveSource', { media_name: $('s_name').value, feed_url: $('s_url').value, kind: $('s_kind').value, media_type: $('s_type').value }).then(function () { render(); }).catch(function (e) { msg('s_msg', e.message, true); });
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-src]'), function (c) { c.onchange = function () { rpc('api_toggleSource', c.getAttribute('data-src'), c.checked).catch(fail).then(render); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-srcdel]'), function (b) { b.onclick = function () { if (confirm('Delete this feed? Articles already collected stay.')) rpc('api_deleteSource', b.getAttribute('data-srcdel')).then(render).catch(fail); }; });
+      }
+      if (tabName === 'keywords') {
+        var original = '';
+        $('k_search').onkeydown = function (e) { if (e.key === 'Enter') updateQuery({ q: e.target.value }, true); };
+        on('k_save', function () {
+          msg('k_msg', 'Saving…');
+          rpc('api_saveKeyword', { original_term: original, term: $('k_term').value, category: $('k_cat').value, company: $('k_company').value, aliases: $('k_aliases').value, scope: $('k_scope').value, topic: $('k_topic').value, case_sensitive: $('k_case').checked })
+            .then(function () { render(); }).catch(function (e) { msg('k_msg', e.message, true); });
+        });
+        on('k_reset', function () { render(); });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kw]'), function (c) { c.onchange = function () { rpc('api_toggleKeyword', v.shownKeywords[c.getAttribute('data-kw')].term, c.checked).catch(fail).then(render); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kwdel]'), function (b) { b.onclick = function () { var k = v.shownKeywords[b.getAttribute('data-kwdel')]; if (confirm('Delete the keyword “' + k.term + '”?')) rpc('api_deleteKeyword', k.term).then(render).catch(fail); }; });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-kwedit]'), function (b) {
+          b.onclick = function () {
+            var k = v.shownKeywords[b.getAttribute('data-kwedit')];
+            original = k.term; $('k_title').textContent = 'Edit “' + k.term + '”'; $('k_term').value = k.term; $('k_cat').value = k.category; $('k_company').value = k.company || ''; $('k_aliases').value = k.aliases.join(', ');
+            $('k_scope').value = k.scope || ''; $('k_topic').value = k.topic || ''; $('k_case').checked = !!k.case_sensitive; $('k_reset').hidden = false; window.scrollTo(0, 0);
+          };
+        });
+      }
+      if (tabName === 'archive') on('arch_run', function () {
+        if (!confirm('Move articles older than 90 days to the archive spreadsheet now?')) return;
+        $('arch_run').disabled = true; msg('arch_msg', 'Archiving…');
+        rpc('api_archiveOld').then(function (r) { msg('arch_msg', 'Moved ' + r.moved + ' article' + (r.moved === 1 ? '' : 's') + '.'); setTimeout(render, 1500); }).catch(function (e) { $('arch_run').disabled = false; msg('arch_msg', e.message, true); });
+      });
+    });
+  }
+
   // ------------------------------------------------------------ update run
 
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -431,7 +524,7 @@
 
   // ------------------------------------------------------------ shell
 
-  var TITLES = { home: 'Home', feed: 'Latest feed', library: 'Topic library', reports: 'Reports', narratives: 'Narratives', alerts: 'Alerts' };
+  var TITLES = { home: 'Home', feed: 'Latest feed', library: 'Topic library', reports: 'Reports', narratives: 'Narratives', alerts: 'Alerts', admin: 'Admin' };
 
   function render() {
     var h = parseHash();
@@ -446,7 +539,7 @@
     $('view').innerHTML = '<div class="empty">Loading…</div>';
     var p = area === 'feed' ? viewFeed(my, h, '') : area === 'coverage' ? viewFeed(my, h, CATEGORY[category] ? category : '')
       : area === 'library' ? viewLibrary(my, h) : area === 'reports' ? viewReports(my, h)
-      : area === 'narratives' ? viewNarratives(my) : area === 'alerts' ? viewAlerts(my) : viewHome(my, h);
+      : area === 'narratives' ? viewNarratives(my) : area === 'alerts' ? viewAlerts(my) : area === 'admin' ? viewAdmin(my, h) : viewHome(my, h);
     p.catch(function (e) { if (my === token) $('view').innerHTML = '<div class="error">Something went wrong: ' + esc(e.message) + '</div>'; });
   }
 

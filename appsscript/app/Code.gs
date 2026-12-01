@@ -161,3 +161,26 @@ function api_refreshNarratives() {
   try { refreshNarratives_(NARRATIVE_DAYS); } finally { lock.releaseLock(); }
   return api_narratives();
 }
+
+// ---------------------------------------------------------------- Admin page (see Admin.gs, Archive.gs)
+
+function ownerEmail_() { try { return Session.getEffectiveUser().getEmail().toLowerCase(); } catch (e) { return ''; } }
+
+function api_admin() { requireAdmin_(); return adminView_(ownerEmail_()); }
+
+function api_saveAccess(allowedText, adminText) {
+  var user = requireAdmin_();
+  var v = validateAccess_(allowedText, adminText, user.email, ownerEmail_());
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('ALLOWED_EMAILS', v.allowed.join(','));
+  props.setProperty('ADMIN_EMAILS', v.admins.join(','));
+  return v;
+}
+
+function api_saveSource(source) { requireAdmin_(); return saveSource_(source); }
+function api_toggleSource(feedUrl, active) { requireAdmin_(); setSourceActive_(feedUrl, !!active); return true; }
+function api_deleteSource(feedUrl) { requireAdmin_(); deleteSource_(feedUrl); return true; }
+function api_saveKeyword(keyword) { requireAdmin_(); return saveKeyword_(keyword || {}); }
+function api_toggleKeyword(term, active) { requireAdmin_(); setKeywordActive_(term, !!active); return true; }
+function api_deleteKeyword(term) { requireAdmin_(); deleteKeyword_(term); return true; }
+function api_archiveOld() { requireAdmin_(); return archiveOld_(); }

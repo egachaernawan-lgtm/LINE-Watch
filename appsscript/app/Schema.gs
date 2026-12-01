@@ -39,10 +39,11 @@ function toRow_(tab, obj) {
   });
 }
 
-function ensureTab_(ss, tab) {
-  var sh = ss.getSheetByName(tab);
+function ensureTab_(ss, name, schemaTab) {
+  var tab = schemaTab || name;
+  var sh = ss.getSheetByName(name);
   var created = false;
-  if (!sh) { sh = ss.insertSheet(tab); created = true; }
+  if (!sh) { sh = ss.insertSheet(name); created = true; }
   var cols = TAB_COLUMNS[tab];
   if (sh.getMaxColumns() < cols.length) sh.insertColumnsAfter(sh.getMaxColumns(), cols.length - sh.getMaxColumns());
   sh.getRange(1, 1, sh.getMaxRows(), cols.length).setNumberFormat('@'); // plain text everywhere
