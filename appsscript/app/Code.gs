@@ -4,7 +4,7 @@
  * Every api_* function starts with requireUser_(): the page is open to the company domain, the data is not.
  */
 
-var APP_VERSION = 'phase 3a';
+var APP_VERSION = 'phase 3';
 
 function doGet() {
   var user = currentUser_();

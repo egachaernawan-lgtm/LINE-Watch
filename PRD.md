@@ -52,7 +52,7 @@ Access is restricted to an allow-list of up to 10 operator emails (decision D2, 
 | F9 | Mirror analysed articles to Google Sheets | Done (Python), skipped when not configured |
 | F10 | Google Login with allow-list; admin role | Done (NextAuth + backend JWT) |
 | F11 | Demo mode: read-only snapshot plus a live "Fetch latest news" button (Vercel, no backend) | Done |
-| F12 | Narratives and Alerts screens | Designed, not built. In scope for the Apps Script rollout (phase 3, decision D5) |
+| F12 | Narratives and Alerts screens | Built for Apps Script in phase 3 (2026-12-01): Claude-made story list with a feed filter (no bubble map); alert rules checked after each Update and emailed to the admins. Not built in the Python stack |
 | F13 | Topic library: topics and subtopics from the team's keyword sheets (`docs/keywords.md`, `docs/keywords-external.md`) with keywords, per-topic article counts, feed filter and a Library page; Indonesian media only; LINE service mentions kept even in passing; daily report capped at 5 articles per competitor/industry topic | Done (Python + Next.js demo) |
 
 ## 5. Delivery targets
@@ -106,7 +106,8 @@ LINE-Watch/
    - Daily and monthly report (F8): HTML preview, PDF, Excel, CSV, plus a Google Doc/Drive export.
    - Narratives and Alerts screens (F12): ported from the design handoff (Narratives, Alerts list, Create alert).
    - Admin page for keywords and sources; failure alerts; dev/prod deployments; runbook.
-   - Done when: the 08:00 WIB daily report is generated without manual steps, an alert fires for matching new coverage, and the team has a runbook for failures.
+   - Done when (revised for manual updates, D10): an operator opens the daily report after the morning Update and downloads it without further work, an alert fires for matching new coverage, and the team has a runbook for failures.
+   - Built (2026-12-01): daily report with English headlines and PDF/Excel/CSV/HTML; Narratives; Alerts; Admin page (access, sources, keywords); 90-day archive (D7); runbook. **Not built:** monthly report, Google Doc/Drive export, dev/prod deployments, failure emails other than alerts, the Narratives bubble map, alert channels other than email.
 
 ### 6.4 Known constraints and risks
 
@@ -171,7 +172,7 @@ Decided on 2026-11-10:
 
 Still open:
 1. **Remaining operators:** up to 8 more emails can be added later; roles (admin or operator) to be set when they are.
-2. **Alert rules:** which conditions trigger an alert by default (for example negative LINE coverage with high importance), to be defined in phase 3 with the admins.
+2. **Alert rules:** three starting rules are in place (negative LINE coverage; high-importance LINE coverage; coverage whose recommended action is Prepare response). The admins confirm or change them.
 
 ### 6.5 Operator-triggered update and the feasibility spike
 
@@ -201,5 +202,5 @@ A full morning run (about 35 feeds, 650 pages, 50 LLM batches, requests in paral
 
 - Python stack: ingestion, analysis and reports work locally. About 800 articles are stored; analysis is being caught up at about 50 articles per run on `gemini-3.1-flash-lite`.
 - Vercel demo: live from `snapshot.json`.
-- Apps Script: **resumed** (2026-11-17). Decisions D1 to D14 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. The feasibility spike ran (M1.5): see 6.6. **Phase 1 is installed and working** (2026-12-01). **Phase 2 is built** (2026-12-01): the Update job (collect, keyword matching, de-duplication, Claude Haiku analysis, headline-only for Google News items, resumable chunks with a backup trigger, progress in the UI); 44 tests pass and it was checked in a browser on canned feeds and a fake Claude, but it has not run against the real feeds or the real Anthropic API yet. Next: install it (README, "Upgrading from phase 1"), run Update once for real and review the results; then phase 3 (reports, Narratives and Alerts, admin page, runbook).
+- Apps Script: **resumed** (2026-11-17). Decisions D1 to D14 are resolved (section 9). `clasp` login is blocked by the Workspace policy, so code is pasted into the editor by hand. The feasibility spike ran (M1.5): see 6.6. **Phase 1 and phase 2 are installed and working** (2026-12-01); the first real Update against live feeds and the Anthropic API is still to be reviewed. **Phase 3 is built** (2026-12-01, not installed yet): reports, Narratives, Alerts, Admin page, archive, runbook; 72 tests pass and the pages were checked in a browser against a fake Claude. Not yet exercised for real: the English translation and narrative requests, alert emails, PDF/Excel export in Google's runtime, and the archive spreadsheet (needs the new Sheets and Send-email permissions). Next: install phase 3 (README, "Upgrading from phase 2"), run through the checks, confirm the starting alert rules with the admins, then the pilot.
 - Topic library (F13): built on the Python stack and the Next.js app (Library page, topic filter). Apps Script phases will need to port the topic model.
